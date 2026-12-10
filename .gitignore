@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# Packaged installers & update archives (published via GitHub Releases)
+release/
+*.exe
+*.msi
+*.zip
+
+# Local user sessions, secrets & logs
+.env
+.env.*
+*session*.json
+*device*.json
+*.log
+.DS_Store
+Thumbs.db
