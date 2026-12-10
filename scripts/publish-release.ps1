@@ -6,6 +6,7 @@
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $root = Split-Path -Parent $PSScriptRoot
 $tag = "v$Version"
@@ -72,7 +73,7 @@ try {
   Write-Output "Created release: $($release.html_url)"
 }
 
-$uploadBase = ($release.upload_url -replace '\{\?name,label\}$', '')
+$uploadBase = "https://uploads.github.com/repos/$Owner/$Repo/releases/$($release.id)/assets"
 
 foreach ($filePath in @($zipPath, $setupPath)) {
   $fileName = Split-Path -Leaf $filePath
@@ -82,7 +83,7 @@ foreach ($filePath in @($zipPath, $setupPath)) {
     Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$Owner/$Repo/releases/assets/$($existing.id)" -Headers $headers | Out-Null
   }
   $mime = if ($fileName.EndsWith(".zip")) { "application/zip" } else { "application/octet-stream" }
-  $uploadUrl = "$uploadBase?name=$([Uri]::EscapeDataString($fileName))"
+  $uploadUrl = "${uploadBase}?name=$([Uri]::EscapeDataString($fileName))"
   $uploaded = Invoke-RestMethod -Method Post -Uri $uploadUrl -Headers $headers -ContentType $mime -InFile $filePath
   Write-Output ("UPLOADED: {0} ({1:N2} MB) -> {2}" -f $uploaded.name, ($uploaded.size / 1MB), $uploaded.browser_download_url)
 }
