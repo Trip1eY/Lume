@@ -177,7 +177,9 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
     { value: 'starlight_field', label: '深空星域' },
     { value: 'acoustic_rings', label: '空间声环' },
     { value: 'aurora_wave', label: '极光波纹' },
-    { value: 'floating_prism', label: '悬浮棱镜' },
+    { value: 'optical_grating', label: '流光光栅' },
+    { value: 'water_ripples', label: '水镜涟漪' },
+    { value: 'light_corridor', label: '时空光廊' },
     { value: 'none', label: '纯净留白' },
   ];
 
@@ -354,7 +356,7 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
             </div>
 
             <div className="tweak-divider" />
-            <div className="tweak-group-title">背景飘影回声（歌曲拉长音 / 叠词触发）</div>
+            <div className="tweak-group-title">背景飘影回声（末尾括号 / 拉长音 / 叠词）</div>
             <div className="segmented-row segmented-row-4">
               {echoModes.map((em) => (
                 <button

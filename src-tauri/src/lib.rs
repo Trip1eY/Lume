@@ -3,6 +3,8 @@ mod kugou_crypto;
 mod media_proxy;
 mod netease;
 mod netease_crypto;
+mod qqmusic;
+mod qqmusic_crypto;
 mod updater;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -16,6 +18,10 @@ use netease::{
     NeteaseLyricsResult, NeteaseMatchResult, NeteasePlaylist, NeteasePlaylistTracksPage,
     NeteaseQrCheckResult, NeteaseQrCreateResult, NeteaseSessionInfo, NeteaseStreamResult,
     NeteaseTrackItem,
+};
+use qqmusic::{
+    QqMusicLyricsResult, QqMusicPlaylist, QqMusicPlaylistTracksPage, QqMusicQrCheckResult,
+    QqMusicQrCreateResult, QqMusicSessionInfo, QqMusicStreamResult, QqMusicTrackItem,
 };
 use serde::Serialize;
 use std::fs;
@@ -435,6 +441,85 @@ async fn kugou_get_lyrics(
     kugou::get_lyrics(&hash, &keyword, duration_ms, album_audio_id).await
 }
 
+// --- Native QQ Music Commands (WeChat & QQ QR + QRC Verbatim Lyrics) ---
+#[tauri::command]
+async fn qqmusic_get_session() -> Result<QqMusicSessionInfo, String> {
+    qqmusic::get_session_info().await
+}
+
+#[tauri::command]
+async fn qqmusic_qr_create(login_type: String) -> Result<QqMusicQrCreateResult, String> {
+    qqmusic::qr_create(&login_type).await
+}
+
+#[tauri::command]
+async fn qqmusic_qr_check(qr_key: String) -> Result<QqMusicQrCheckResult, String> {
+    qqmusic::qr_check(&qr_key).await
+}
+
+#[tauri::command]
+fn qqmusic_logout() -> Result<(), String> {
+    qqmusic::logout()
+}
+
+#[tauri::command]
+async fn qqmusic_get_playlists() -> Result<Vec<QqMusicPlaylist>, String> {
+    qqmusic::get_user_playlists().await
+}
+
+#[tauri::command]
+async fn qqmusic_get_playlist_tracks(
+    playlist_id: String,
+    dir_id: i64,
+    offset: usize,
+    limit: usize,
+) -> Result<QqMusicPlaylistTracksPage, String> {
+    qqmusic::get_playlist_tracks(&playlist_id, dir_id, offset, limit).await
+}
+
+#[tauri::command]
+async fn qqmusic_like_song(song_id: i64, like: bool) -> Result<bool, String> {
+    qqmusic::like_song(song_id, like).await
+}
+
+#[tauri::command]
+async fn qqmusic_get_personal_fm() -> Result<Vec<QqMusicTrackItem>, String> {
+    qqmusic::get_personal_fm().await
+}
+
+#[tauri::command]
+async fn qqmusic_get_radar_songs() -> Result<Vec<QqMusicTrackItem>, String> {
+    qqmusic::get_radar_songs().await
+}
+
+#[tauri::command]
+async fn qqmusic_get_new_songs(area: String) -> Result<Vec<QqMusicTrackItem>, String> {
+    qqmusic::get_new_songs(&area).await
+}
+
+#[tauri::command]
+async fn qqmusic_search(keyword: String) -> Result<Vec<QqMusicTrackItem>, String> {
+    qqmusic::search_songs(&keyword).await
+}
+
+#[tauri::command]
+async fn qqmusic_get_song_url(
+    mid: String,
+    media_mid: Option<String>,
+    vs0: Option<String>,
+    quality: String,
+) -> Result<QqMusicStreamResult, String> {
+    qqmusic::get_song_url(&mid, media_mid.as_deref(), vs0.as_deref(), &quality).await
+}
+
+#[tauri::command]
+async fn qqmusic_get_lyrics(
+    song_mid: String,
+    song_id: Option<i64>,
+) -> Result<QqMusicLyricsResult, String> {
+    qqmusic::get_lyrics(&song_mid, song_id).await
+}
+
 // --- Offline Drag-and-Drop & GitHub Releases Auto-Update Commands ---
 #[tauri::command]
 fn inspect_update_package(path: String) -> Result<UpdatePackageInfo, String> {
@@ -501,6 +586,19 @@ pub fn run() {
             kugou_search,
             kugou_get_song_url,
             kugou_get_lyrics,
+            qqmusic_get_session,
+            qqmusic_qr_create,
+            qqmusic_qr_check,
+            qqmusic_logout,
+            qqmusic_get_playlists,
+            qqmusic_get_playlist_tracks,
+            qqmusic_like_song,
+            qqmusic_get_personal_fm,
+            qqmusic_get_radar_songs,
+            qqmusic_get_new_songs,
+            qqmusic_search,
+            qqmusic_get_song_url,
+            qqmusic_get_lyrics,
             inspect_update_package,
             apply_update_package,
             check_github_update,

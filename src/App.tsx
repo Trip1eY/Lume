@@ -8,6 +8,8 @@ import {
   NeteaseTrackItem,
   NeteaseUser,
   PlayMode,
+  QqMusicTrackItem,
+  QqMusicUser,
   SpatialEffectType,
   Track,
   TweakSettings,
@@ -33,6 +35,13 @@ import {
   kugouGetSession,
   kugouGetSongUrl,
 } from './utils/kugouBridge';
+import {
+  qqmusicGetLyrics,
+  qqmusicGetPersonalFm,
+  qqmusicGetSession,
+  qqmusicGetSongUrl,
+  qqmusicLikeSong,
+} from './utils/qqmusicBridge';
 import { audioEngine } from './audio/audioEngine';
 import {
   applyUpdatePackageNative,
@@ -77,7 +86,9 @@ const EFFECT_CYCLE: Array<{ id: SpatialEffectType; label: string; hud: string }>
   { id: 'starlight_field', label: '深空星域', hud: 'STARFIELD' },
   { id: 'acoustic_rings', label: '空间声环', hud: 'ORBIT RINGS' },
   { id: 'aurora_wave', label: '极光波纹', hud: 'AURORA WAVE' },
-  { id: 'floating_prism', label: '悬浮棱镜', hud: 'GLASS PRISM' },
+  { id: 'optical_grating', label: '流光光栅', hud: 'OPTICAL GRATING' },
+  { id: 'water_ripples', label: '水镜涟漪', hud: 'WATER MIRROR' },
+  { id: 'light_corridor', label: '时空光廊', hud: 'LIGHT PORTAL' },
   { id: 'none', label: '纯净留白', hud: 'PURE ZEN' },
 ];
 
@@ -149,6 +160,23 @@ function kugouItemToTrack(item: KugouTrackItem): Track {
   };
 }
 
+function qqItemToTrack(item: QqMusicTrackItem): Track {
+  return {
+    id: `qq-${item.mid}`,
+    title: item.title,
+    artist: item.artist,
+    album: item.album,
+    duration: item.duration,
+    audioSrc: '',
+    coverUrl: item.coverUrl,
+    qqMid: item.mid,
+    qqMediaMid: item.mediaMid,
+    qqSongId: item.id,
+    qqVs0: item.vs0 ?? undefined,
+    qqPayPlay: item.payPlay,
+  };
+}
+
 export const App: React.FC = () => {
   const isTauri = useMemo(() => isTauriEnv(), []);
   const builtInTracks = useMemo(() => getBuiltInTracks(), []);
@@ -180,6 +208,13 @@ export const App: React.FC = () => {
   const [kugouFmActive, setKugouFmActive] = useState(false);
   const [kugouFmQueue, setKugouFmQueue] = useState<KugouTrackItem[]>([]);
   const kugouFmFetchingRef = useRef(false);
+
+  // Native QQ Music Session & Guess-You-Like FM state
+  const [qqUser, setQqUser] = useState<QqMusicUser | null>(null);
+  const [qqLikedMids, setQqLikedMids] = useState<Set<string>>(() => new Set());
+  const [qqFmActive, setQqFmActive] = useState(false);
+  const [qqFmQueue, setQqFmQueue] = useState<QqMusicTrackItem[]>([]);
+  const qqFmFetchingRef = useRef(false);
 
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [tweakOpen, setTweakOpen] = useState(false);
@@ -257,10 +292,26 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshQqSession = useCallback(async () => {
+    try {
+      const info = await qqmusicGetSession();
+      if (info.loggedIn && info.user) {
+        setQqUser(info.user);
+        setQqLikedMids(new Set(info.likedMids || []));
+      } else {
+        setQqUser(null);
+        setQqLikedMids(new Set());
+      }
+    } catch {
+      // Offline or uninitialized
+    }
+  }, []);
+
   useEffect(() => {
     refreshNeteaseSession();
     refreshKugouSession();
-  }, [refreshNeteaseSession, refreshKugouSession]);
+    refreshQqSession();
+  }, [refreshNeteaseSession, refreshKugouSession, refreshQqSession]);
 
   // Notify once right after upgrading to a new version
   useEffect(() => {
@@ -743,6 +794,73 @@ export const App: React.FC = () => {
     [showToast]
   );
 
+  // Resolve real stream URL + QRC verbatim lyrics for any QQ Music track!
+  const resolveAndPlayQq = useCallback(
+    async (track: Track, qualityOverride?: NeteaseQuality) => {
+      if (!track.qqMid) return;
+      const qual = qualityOverride ?? settingsRef.current.neteaseQuality;
+      try {
+        const [streamRes, lyricRes] = await Promise.all([
+          qqmusicGetSongUrl(
+            {
+              mid: track.qqMid,
+              mediaMid: track.qqMediaMid,
+              vs0: track.qqVs0,
+            },
+            qual
+          ),
+          track.lyricsRaw
+            ? Promise.resolve(null)
+            : qqmusicGetLyrics(track.qqMid, track.qqSongId).catch(() => null),
+        ]);
+
+        const qualLabel = streamRes.quality || (streamRes.format ? streamRes.format.toUpperCase() : '标准');
+
+        if (lyricRes && lyricRes.lrc.trim()) {
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === track.id
+                ? {
+                    ...t,
+                    lyricsRaw: lyricRes.lrc,
+                    translatedLyricsRaw: lyricRes.translatedLrc ?? undefined,
+                  }
+                : t
+            )
+          );
+        }
+
+        if (streamRes.url) {
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === track.id
+                ? { ...t, audioSrc: streamRes.url!, qualityLabel: qualLabel }
+                : t
+            )
+          );
+          setCurrentTrackId(track.id);
+          audioEngine.load(streamRes.url);
+          audioTimeRef.current = 0;
+          setCurrentTime(0);
+          audioEngine.play().catch(() => {});
+
+          if (streamRes.isTrial) {
+            showToast(`QQ 试听片段 · ${track.title}${lyricRes?.hasVerbatim ? ' · QRC 逐字' : ''}`);
+          } else {
+            showToast(
+              `${track.title} · ${qualLabel}${lyricRes?.hasVerbatim ? ' · QRC 逐字' : ''}`
+            );
+          }
+        } else {
+          showToast(streamRes.message || `《${track.title}》暂无 QQ 音乐播放权限`);
+        }
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast]
+  );
+
   const selectTrack = useCallback(
     (track: Track, autoPlay = true) => {
       setCurrentTrackId(track.id);
@@ -760,13 +878,18 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (track.qqMid) {
+        resolveAndPlayQq(track);
+        return;
+      }
+
       if (autoPlay && track.audioSrc) {
         window.setTimeout(() => {
           audioEngine.play().catch(() => {});
         }, 50);
       }
     },
-    [clearManualTimers, resolveAndPlayNetease, resolveAndPlayKugou]
+    [clearManualTimers, resolveAndPlayNetease, resolveAndPlayKugou, resolveAndPlayQq]
   );
 
   // Infinite Personal FM (私人漫游) batch loader
@@ -811,6 +934,7 @@ export const App: React.FC = () => {
   const handleStartPersonalFm = useCallback(
     (mode: FmModeKey) => {
       setKugouFmActive(false);
+      setQqFmActive(false);
       fetchMoreFmBatch(mode, true);
     },
     [fetchMoreFmBatch]
@@ -830,6 +954,7 @@ export const App: React.FC = () => {
         const mapped = batch.map(kugouItemToTrack);
         if (replaceAndPlay) {
           setFmActive(false);
+          setQqFmActive(false);
           setKugouFmActive(true);
           setKugouFmQueue(batch);
           setTracks(mapped);
@@ -858,6 +983,50 @@ export const App: React.FC = () => {
   const handleStartKugouFm = useCallback(() => {
     fetchMoreKugouFmBatch(true);
   }, [fetchMoreKugouFmBatch]);
+
+  // Infinite QQ Music Guess-You-Like FM batch loader
+  const fetchMoreQqFmBatch = useCallback(
+    async (replaceAndPlay: boolean) => {
+      if (qqFmFetchingRef.current) return;
+      qqFmFetchingRef.current = true;
+      try {
+        const batch = await qqmusicGetPersonalFm();
+        if (batch.length === 0) {
+          showToast('QQ 音乐猜你喜欢暂未返回新曲目');
+          return;
+        }
+        const mapped = batch.map(qqItemToTrack);
+        if (replaceAndPlay) {
+          setFmActive(false);
+          setKugouFmActive(false);
+          setQqFmActive(true);
+          setQqFmQueue(batch);
+          setTracks(mapped);
+          setCurrentTrackId(mapped[0].id);
+          await resolveAndPlayQq(mapped[0]);
+          showToast('QQ 音乐猜你喜欢 · 私人漫游');
+        } else {
+          setQqFmQueue((prev) => {
+            const seen = new Set(prev.map((x) => x.mid));
+            return [...prev, ...batch.filter((x) => !seen.has(x.mid))];
+          });
+          setTracks((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...mapped.filter((x) => !seen.has(x.id))];
+          });
+        }
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        qqFmFetchingRef.current = false;
+      }
+    },
+    [resolveAndPlayQq, showToast]
+  );
+
+  const handleStartQqFm = useCallback(() => {
+    fetchMoreQqFmBatch(true);
+  }, [fetchMoreQqFmBatch]);
 
   const handleChangePlayMode = useCallback(
     (mode: PlayMode) => {
@@ -902,6 +1071,19 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (qqFmActive) {
+      const nextIdx = currentTrackIndex + 1;
+      if (nextIdx >= tracks.length - 1) {
+        fetchMoreQqFmBatch(false);
+      }
+      if (nextIdx < tracks.length) {
+        selectTrack(tracks[nextIdx], true);
+      } else {
+        fetchMoreQqFmBatch(true);
+      }
+      return;
+    }
+
     if (tracks.length <= 1) {
       audioEngine.seek(0);
       audioTimeRef.current = 0;
@@ -935,7 +1117,7 @@ export const App: React.FC = () => {
 
     const next = tracks[(currentTrackIndex + 1) % tracks.length];
     selectTrack(next, true);
-  }, [fmActive, fmMode, kugouFmActive, tracks, currentTrackIndex, settings.playMode, fetchMoreFmBatch, fetchMoreKugouFmBatch, selectTrack]);
+  }, [fmActive, fmMode, kugouFmActive, qqFmActive, tracks, currentTrackIndex, settings.playMode, fetchMoreFmBatch, fetchMoreKugouFmBatch, fetchMoreQqFmBatch, selectTrack]);
 
   const playPrev = useCallback(() => {
     if (audioTimeRef.current > 3) {
@@ -1006,6 +1188,36 @@ export const App: React.FC = () => {
     [likedIds, showToast]
   );
 
+  const handleToggleLikeQqSong = useCallback(
+    async (item: { id: number; mid: string }) => {
+      if (!item.id || !item.mid) return;
+      const nextLike = !qqLikedMids.has(item.mid);
+      setQqLikedMids((prev) => {
+        const s = new Set(prev);
+        if (nextLike) s.add(item.mid);
+        else s.delete(item.mid);
+        return s;
+      });
+      try {
+        const ok = await qqmusicLikeSong(item.id, nextLike);
+        if (ok) {
+          showToast(nextLike ? '已加入 QQ 音乐「我喜欢」' : '已从 QQ「我喜欢」移除');
+        } else {
+          throw new Error('操作未成功');
+        }
+      } catch {
+        setQqLikedMids((prev) => {
+          const s = new Set(prev);
+          if (nextLike) s.delete(item.mid);
+          else s.add(item.mid);
+          return s;
+        });
+        showToast('同步 QQ 红心状态失败');
+      }
+    },
+    [qqLikedMids, showToast]
+  );
+
   // Unified 120fps Audio Clock + True 3D Steadicam Physics Loop (throttles React state to ~10Hz!)
   useEffect(() => {
     const el = audioEngine.element;
@@ -1024,7 +1236,7 @@ export const App: React.FC = () => {
       }
     };
     const onEnded = () => {
-      if (settingsRef.current.playMode === 'single_loop' && !fmActive && !kugouFmActive) {
+      if (settingsRef.current.playMode === 'single_loop' && !fmActive && !kugouFmActive && !qqFmActive) {
         audioEngine.seek(0);
         audioTimeRef.current = 0;
         setCurrentTime(0);
@@ -1118,7 +1330,7 @@ export const App: React.FC = () => {
       el.removeEventListener('loadedmetadata', onLoadedMeta);
       el.removeEventListener('ended', onEnded);
     };
-  }, [fmActive, kugouFmActive, playNext, currentTrack.id]);
+  }, [fmActive, kugouFmActive, qqFmActive, playNext, currentTrack.id]);
 
   const pokeUi = useCallback(() => {
     setUiActive(true);
@@ -1144,12 +1356,16 @@ export const App: React.FC = () => {
       resolveAndPlayKugou(currentTrack);
       return;
     }
+    if (!currentTrack.audioSrc && currentTrack.qqMid) {
+      resolveAndPlayQq(currentTrack);
+      return;
+    }
     if (audioEngine.element.paused) {
       audioEngine.play().catch(() => {});
     } else {
       audioEngine.pause();
     }
-  }, [currentTrack, resolveAndPlayNetease, resolveAndPlayKugou]);
+  }, [currentTrack, resolveAndPlayNetease, resolveAndPlayKugou, resolveAndPlayQq]);
 
   const handleSeek = useCallback(
     (t: number) => {
@@ -1175,6 +1391,7 @@ export const App: React.FC = () => {
       if (incoming.length === 0) return;
       setFmActive(false);
       setKugouFmActive(false);
+      setQqFmActive(false);
       setTracks((prev) => {
         const existingIds = new Set(prev.map((t) => t.id));
         const fresh = incoming.filter((t) => !existingIds.has(t.id));
@@ -1192,6 +1409,7 @@ export const App: React.FC = () => {
     async (item: NeteaseTrackItem, contextList?: NeteaseTrackItem[]) => {
       const isFmContext = contextList === fmQueue && fmQueue.length > 0;
       setKugouFmActive(false);
+      setQqFmActive(false);
       if (!isFmContext) setFmActive(false);
 
       if (contextList && contextList.length > 0) {
@@ -1214,6 +1432,7 @@ export const App: React.FC = () => {
     async (item: KugouTrackItem, contextList?: KugouTrackItem[]) => {
       const isKgFmContext = contextList === kugouFmQueue && kugouFmQueue.length > 0;
       setFmActive(false);
+      setQqFmActive(false);
       if (!isKgFmContext) setKugouFmActive(false);
 
       if (contextList && contextList.length > 0) {
@@ -1232,6 +1451,64 @@ export const App: React.FC = () => {
       }
     },
     [kugouFmQueue, resolveAndPlayKugou]
+  );
+
+  const handlePlayQqTrack = useCallback(
+    async (item: QqMusicTrackItem, contextList?: QqMusicTrackItem[]) => {
+      const isQqFmContext = contextList === qqFmQueue && qqFmQueue.length > 0;
+      setFmActive(false);
+      setKugouFmActive(false);
+      if (!isQqFmContext) setQqFmActive(false);
+
+      if (contextList && contextList.length > 0) {
+        const mapped = contextList.map(qqItemToTrack);
+        setTracks(mapped);
+        const target = mapped.find((t) => t.qqMid === item.mid) ?? qqItemToTrack(item);
+        setCurrentTrackId(target.id);
+        await resolveAndPlayQq(target);
+      } else {
+        const tr = qqItemToTrack(item);
+        setTracks((prev) => (prev.some((t) => t.id === tr.id) ? prev : [...prev, tr]));
+        setCurrentTrackId(tr.id);
+        await resolveAndPlayQq(tr);
+      }
+    },
+    [qqFmQueue, resolveAndPlayQq]
+  );
+
+  const handleQueueQqTracks = useCallback(
+    (items: QqMusicTrackItem[], playFirst: boolean) => {
+      appendTracks(items.map(qqItemToTrack), playFirst);
+    },
+    [appendTracks]
+  );
+
+  const handleApplyQqLyricsOnly = useCallback(
+    async (item: QqMusicTrackItem) => {
+      try {
+        const res = await qqmusicGetLyrics(item.mid, item.id);
+        if (!res.lrc.trim()) {
+          showToast('该 QQ 音乐曲目暂无同步歌词');
+          return;
+        }
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.id === currentTrack.id
+              ? {
+                  ...t,
+                  lyricsRaw: res.lrc,
+                  translatedLyricsRaw: res.translatedLrc ?? t.translatedLyricsRaw,
+                  coverUrl: t.coverUrl || item.coverUrl,
+                }
+              : t
+          )
+        );
+        showToast(`已套用 QQ《${item.title}》${res.hasVerbatim ? 'QRC 逐字' : ''}歌词`);
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [currentTrack.id, showToast]
   );
 
   const handleQueueKugouTracks = useCallback(
@@ -1339,9 +1616,11 @@ export const App: React.FC = () => {
         resolveAndPlayNetease(currentTrack, q);
       } else if (currentTrack.kugouHash) {
         resolveAndPlayKugou(currentTrack, q);
+      } else if (currentTrack.qqMid) {
+        resolveAndPlayQq(currentTrack, q);
       }
     },
-    [updateSettings, currentTrack, resolveAndPlayNetease, resolveAndPlayKugou, showToast]
+    [updateSettings, currentTrack, resolveAndPlayNetease, resolveAndPlayKugou, resolveAndPlayQq, showToast]
   );
 
   const handleImportFiles = useCallback(async () => {
@@ -1549,7 +1828,10 @@ export const App: React.FC = () => {
     EFFECT_CYCLE.find((e) => e.id === (settings.showRibbons ? settings.spatialEffect : 'none'))
       ?.hud ?? '3D MATRIX';
 
-  const isCurrentLiked = Boolean(currentTrack.neteaseId && likedIds.has(currentTrack.neteaseId));
+  const isCurrentLiked = Boolean(
+    (currentTrack.neteaseId && likedIds.has(currentTrack.neteaseId)) ||
+      (currentTrack.qqMid && qqLikedMids.has(currentTrack.qqMid))
+  );
 
   return (
     <main
@@ -1675,8 +1957,8 @@ export const App: React.FC = () => {
         playlistOpen={playlistOpen}
         tweakOpen={tweakOpen}
         isLiked={isCurrentLiked}
-        fmActive={fmActive || kugouFmActive}
-        fmModeLabel={kugouFmActive ? '酷狗 FM' : FM_MODE_LABELS[fmMode]}
+        fmActive={fmActive || kugouFmActive || qqFmActive}
+        fmModeLabel={kugouFmActive ? '酷狗 FM' : qqFmActive ? 'QQ 漫游' : FM_MODE_LABELS[fmMode]}
         onTogglePlay={togglePlay}
         onPrev={playPrev}
         onNext={playNext}
@@ -1686,6 +1968,8 @@ export const App: React.FC = () => {
         onToggleLike={
           currentTrack.neteaseId
             ? () => handleToggleLikeSong(currentTrack.neteaseId!)
+            : currentTrack.qqMid && currentTrack.qqSongId
+            ? () => handleToggleLikeQqSong({ id: currentTrack.qqSongId!, mid: currentTrack.qqMid! })
             : undefined
         }
         onTrashFm={
@@ -1699,7 +1983,7 @@ export const App: React.FC = () => {
         onQuickImport={handleImportFiles}
       />
 
-      {/* Left Slide-Over: Deep NetEase & KuGou Music Hub + Play Queue */}
+      {/* Left Slide-Over: Deep NetEase, KuGou & QQ Music Hub + Play Queue */}
       <PlaylistDrawer
         open={playlistOpen}
         tracks={tracks}
@@ -1707,7 +1991,9 @@ export const App: React.FC = () => {
         isDark={palette.isDark}
         neteaseUser={neteaseUser}
         kugouUser={kugouUser}
+        qqUser={qqUser}
         likedIds={likedIds}
+        qqLikedMids={qqLikedMids}
         neteaseQuality={settings.neteaseQuality}
         playMode={settings.playMode}
         fmActive={fmActive}
@@ -1715,14 +2001,19 @@ export const App: React.FC = () => {
         fmQueue={fmQueue}
         kugouFmActive={kugouFmActive}
         kugouFmQueue={kugouFmQueue}
+        qqFmActive={qqFmActive}
+        qqFmQueue={qqFmQueue}
         onSessionRefresh={refreshNeteaseSession}
         onKugouSessionRefresh={refreshKugouSession}
+        onQqSessionRefresh={refreshQqSession}
         onChangeQuality={handleChangeQuality}
         onChangePlayMode={handleChangePlayMode}
         onStartPersonalFm={handleStartPersonalFm}
         onStartKugouFm={handleStartKugouFm}
+        onStartQqFm={handleStartQqFm}
         onTrashFmSong={handleTrashFmSong}
         onToggleLikeSong={handleToggleLikeSong}
+        onToggleLikeQqSong={handleToggleLikeQqSong}
         onSelectTrack={(t) => selectTrack(t, true)}
         onRemoveTrack={handleRemoveTrack}
         onImportFiles={handleImportFiles}
@@ -1736,6 +2027,9 @@ export const App: React.FC = () => {
         onPlayKugouTrack={handlePlayKugouTrack}
         onQueueKugouTracks={handleQueueKugouTracks}
         onApplyKugouLyricsOnly={handleApplyKugouLyricsOnly}
+        onPlayQqTrack={handlePlayQqTrack}
+        onQueueQqTracks={handleQueueQqTracks}
+        onApplyQqLyricsOnly={handleApplyQqLyricsOnly}
         onClose={() => setPlaylistOpen(false)}
       />
 

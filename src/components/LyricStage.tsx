@@ -664,7 +664,13 @@ export const LyricStage: React.FC<LyricStageProps> = ({
                     style={{
                       color: palette.inkPrimary,
                       fontFamily,
-                      fontSize: `${Math.round(settings.fontSize * settings.echoScale)}px`,
+                      fontSize: `${Math.round(
+                        settings.fontSize *
+                          settings.echoScale *
+                          (entry.resolvedEcho.length > 10
+                            ? Math.max(0.68, 1 - (entry.resolvedEcho.length - 10) * 0.022)
+                            : 1)
+                      )}px`,
                       letterSpacing: `${(baseTracking + 0.05).toFixed(3)}em`,
                       opacity: 0,
                     }}

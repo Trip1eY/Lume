@@ -32,6 +32,8 @@ import {
   NeteaseTrackItem,
   NeteaseUser,
   PlayMode,
+  QqMusicTrackItem,
+  QqMusicUser,
   Track,
 } from '../types';
 import {
@@ -46,6 +48,7 @@ import {
   neteaseSearch,
 } from '../utils/neteaseBridge';
 import { KugouPanel } from './KugouPanel';
+import { QqMusicPanel } from './QqMusicPanel';
 
 interface PlaylistDrawerProps {
   open: boolean;
@@ -54,7 +57,9 @@ interface PlaylistDrawerProps {
   isDark: boolean;
   neteaseUser: NeteaseUser | null;
   kugouUser: KugouUser | null;
+  qqUser: QqMusicUser | null;
   likedIds: Set<string>;
+  qqLikedMids: Set<string>;
   neteaseQuality: NeteaseQuality;
   playMode: PlayMode;
   fmActive: boolean;
@@ -62,14 +67,19 @@ interface PlaylistDrawerProps {
   fmQueue: NeteaseTrackItem[];
   kugouFmActive: boolean;
   kugouFmQueue: KugouTrackItem[];
+  qqFmActive: boolean;
+  qqFmQueue: QqMusicTrackItem[];
   onSessionRefresh: () => Promise<void>;
   onKugouSessionRefresh: () => Promise<void>;
+  onQqSessionRefresh: () => Promise<void>;
   onChangeQuality: (q: NeteaseQuality) => void;
   onChangePlayMode: (mode: PlayMode) => void;
   onStartPersonalFm: (mode: FmModeKey) => void;
   onStartKugouFm: () => void;
+  onStartQqFm: () => void;
   onTrashFmSong: (songId: string) => void;
   onToggleLikeSong: (songId: string) => void;
+  onToggleLikeQqSong: (item: QqMusicTrackItem) => void;
   onSelectTrack: (track: Track) => void;
   onRemoveTrack: (trackId: string) => void;
   onImportFiles: () => void;
@@ -83,10 +93,13 @@ interface PlaylistDrawerProps {
   onPlayKugouTrack: (item: KugouTrackItem, replaceQueueWith?: KugouTrackItem[]) => void;
   onQueueKugouTracks: (items: KugouTrackItem[], playFirst: boolean) => void;
   onApplyKugouLyricsOnly: (item: KugouTrackItem) => void;
+  onPlayQqTrack: (item: QqMusicTrackItem, replaceQueueWith?: QqMusicTrackItem[]) => void;
+  onQueueQqTracks: (items: QqMusicTrackItem[], playFirst: boolean) => void;
+  onApplyQqLyricsOnly: (item: QqMusicTrackItem) => void;
   onClose: () => void;
 }
 
-type LeftTab = 'netease' | 'kugou' | 'queue';
+type LeftTab = 'netease' | 'kugou' | 'qq' | 'queue';
 type NeteaseSubTab = 'fm' | 'playlists' | 'daily' | 'radar' | 'search';
 
 const FM_MODES: Array<{ key: FmModeKey; label: string; desc: string }> = [
@@ -121,7 +134,9 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
   isDark,
   neteaseUser,
   kugouUser,
+  qqUser,
   likedIds,
+  qqLikedMids,
   neteaseQuality,
   playMode,
   fmActive,
@@ -129,14 +144,19 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
   fmQueue,
   kugouFmActive,
   kugouFmQueue,
+  qqFmActive,
+  qqFmQueue,
   onSessionRefresh,
   onKugouSessionRefresh,
+  onQqSessionRefresh,
   onChangeQuality,
   onChangePlayMode,
   onStartPersonalFm,
   onStartKugouFm,
+  onStartQqFm,
   onTrashFmSong,
   onToggleLikeSong,
+  onToggleLikeQqSong,
   onSelectTrack,
   onRemoveTrack,
   onImportFiles,
@@ -150,6 +170,9 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
   onPlayKugouTrack,
   onQueueKugouTracks,
   onApplyKugouLyricsOnly,
+  onPlayQqTrack,
+  onQueueQqTracks,
+  onApplyQqLyricsOnly,
   onClose,
 }) => {
   const [tab, setTab] = useState<LeftTab>('netease');
@@ -409,35 +432,40 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
         <div className="drawer-title-group">
           <Music2 size={15} strokeWidth={1.7} />
           <span>音乐中心</span>
-          {fmActive && <span className="drawer-live-dot" title="私人漫游播放中" />}
+          {(fmActive || kugouFmActive || qqFmActive) && (
+            <span className="drawer-live-dot" title="私人漫游播放中" />
+          )}
         </div>
         <button className="icon-btn-subtle" onClick={onClose} title="关闭面板">
           <X size={16} />
         </button>
       </div>
 
-      {/* Clean 3-Tab Switcher: NetEase + KuGou + Play Queue */}
-      <div className="left-drawer-tabs">
+      {/* Clean 4-Tab Switcher: NetEase + KuGou + QQ Music + Play Queue */}
+      <div className="left-drawer-tabs left-drawer-tabs-4">
         <button
           className={`tweak-tab ${tab === 'netease' ? 'is-active' : ''}`}
           onClick={() => setTab('netease')}
         >
-          <Radio size={12} />
-          <span>网易云</span>
+          <span>网易</span>
         </button>
         <button
           className={`tweak-tab ${tab === 'kugou' ? 'is-active' : ''}`}
           onClick={() => setTab('kugou')}
         >
-          <Music2 size={12} />
           <span>酷狗</span>
+        </button>
+        <button
+          className={`tweak-tab ${tab === 'qq' ? 'is-active' : ''}`}
+          onClick={() => setTab('qq')}
+        >
+          <span>QQ</span>
         </button>
         <button
           className={`tweak-tab ${tab === 'queue' ? 'is-active' : ''}`}
           onClick={() => setTab('queue')}
         >
-          <ListMusic size={12} />
-          <span>队列 ({tracks.length})</span>
+          <span>队列 {tracks.length}</span>
         </button>
       </div>
 
@@ -861,7 +889,27 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
         />
       )}
 
-      {/* TAB 3: CURRENT PLAY QUEUE & LOCAL FILES */}
+      {/* TAB 3: QQ MUSIC (WECHAT / QQ QR + QRC VERBATIM LYRICS) */}
+      {tab === 'qq' && (
+        <QqMusicPanel
+          active={open && tab === 'qq'}
+          qqUser={qqUser}
+          qqLikedMids={qqLikedMids}
+          currentTrack={currentTrack}
+          quality={neteaseQuality}
+          fmActive={qqFmActive}
+          fmQueue={qqFmQueue}
+          onSessionRefresh={onQqSessionRefresh}
+          onChangeQuality={onChangeQuality}
+          onStartQqFm={onStartQqFm}
+          onToggleLikeQqSong={onToggleLikeQqSong}
+          onPlayQqTrack={onPlayQqTrack}
+          onQueueQqTracks={onQueueQqTracks}
+          onApplyQqLyricsOnly={onApplyQqLyricsOnly}
+        />
+      )}
+
+      {/* TAB 4: CURRENT PLAY QUEUE & LOCAL FILES */}
       {tab === 'queue' && (
         <>
           <div className="playlist-import-bar">
@@ -937,6 +985,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
                       <span>{track.title}</span>
                       {track.neteaseId && <span className="mini-tag tag-netease">网易</span>}
                       {track.kugouHash && <span className="mini-tag tag-kugou">酷狗</span>}
+                      {track.qqMid && <span className="mini-tag tag-qq">QQ</span>}
                       {track.qualityLabel && <span className="mini-tag tag-vip">{track.qualityLabel}</span>}
                       {track.isDemo && <span className="mini-tag">演示</span>}
                       {track.lyricsRaw && <span className="mini-tag">LRC</span>}
@@ -963,7 +1012,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
             })}
 
             <div className="playlist-drop-hint">
-              支持拖入本地音频 / .lrc / 封面，或切到「网易云音乐」直接播放歌单与私人漫游
+              支持拖入本地音频 / .lrc / 封面，或切到「网易 / 酷狗 / QQ」直连歌单与私人漫游
             </div>
           </div>
         </>

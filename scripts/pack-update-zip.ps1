@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.4.0",
+  [string]$Version = "0.5.0",
   [string]$Date = (Get-Date -Format "yyyy-MM-dd")
 )
 
@@ -26,9 +26,9 @@ try {
     date = $Date
     payload = "lume-player.exe"
     notes = @(
-      "新增启动自动检查更新：每次打开自动核对 GitHub Releases（Trip1eY/Lume）最新版本号",
-      "版本落后时自动下载最新更新包并展示进度与日志，校验通过后自动无感重启升级",
-      "保留「检查更新」手动入口与离线拖入 .zip 压缩包双通道，保留全部登录态与参数"
+      "原生纯 Rust 接入 QQ 音乐：微信/QQ 扫码登录、云歌单、猜你喜欢 FM、新歌搜索与 QRC 毫秒级逐字歌词",
+      "歌词末尾括号和声自动剥离并精准对齐为背景飘影回声，长英文回声自适应缩放",
+      "新增 3 款全空间 3D 特效：「流光光栅」（长虹玻璃 + 左右声波涟漪）、「水镜涟漪」与柔滑护眼的「时空光廊」"
     )
   }
 

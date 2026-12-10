@@ -1,11 +1,26 @@
-import { LyricLine, LyricWord } from '../types';
+import type { LyricLine, LyricWord } from '../types';
 
 const LINE_TIME_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const WORD_TIME_RE = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 const OFFSET_RE = /\[offset:\s*([+-]?\d+)\s*\]/i;
 const EXPLICIT_ECHO_RE = /\(\((.+?)\)\)/;
 const ECHO_TIMED_RANGE_RE = /^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?(?:-(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?)?\|(.+)$/;
-const PAREN_ECHO_RE = /[（(]([^（）()]{2,20})[）)]\s*$/;
+// Matches any trailing parenthesized backing vocal / repeated echo at the end of a lyric line
+// (works for both CJK and multi-word English echoes like "(We can have it all)")
+const TRAILING_PAREN_ECHO_RE = /^(.*?\S)\s*[（(]\s*([^（）()]{1,64}?)\s*[）)][\s.,!?~，。！？～…]*$/;
+const NON_VOCAL_PAREN_RE =
+  /^(?:live|remix|ver\.?|version|inst\.?|instrumental|acoustic|demo|edit|mix|cover|original|radio\s*edit|feat\.?.*|ft\.?.*|prod\.?.*|伴奏|纯音乐|合唱|和声|独白|念白|口白|间奏|前奏|尾奏|现场版?|翻唱|原唱|男|女|合|男合|女合|男女合)$/i;
+
+function isVocalParenEcho(inner: string): boolean {
+  const s = inner.trim();
+  if (!s) return false;
+  if (/[《》【】]/.test(s)) return false;
+  if (/[:：]/.test(s)) return false;
+  if (NON_VOCAL_PAREN_RE.test(s)) return false;
+  // Require at least 2 alphanumeric/CJK chars OR an expressive vocal syllable
+  const meaningful = s.replace(/[\s.,!?~'"，。！？～…\-]+/g, '');
+  return meaningful.length >= 1;
+}
 
 function parseTimestamp(minStr: string, secStr: string, fracStr?: string): number {
   const min = parseInt(minStr, 10) || 0;
@@ -26,7 +41,7 @@ interface ParsedEcho {
   echoEndTime?: number;
 }
 
-function extractInlineEcho(rawText: string, globalOffsetSec: number): ParsedEcho {
+function extractExplicitEcho(rawText: string, globalOffsetSec: number): ParsedEcho {
   const explicit = rawText.match(EXPLICIT_ECHO_RE);
   if (explicit) {
     const inner = explicit[1].trim();
@@ -47,16 +62,131 @@ function extractInlineEcho(rawText: string, globalOffsetSec: number): ParsedEcho
     return { mainText: main, echoText: inner || undefined };
   }
 
-  const paren = rawText.match(PAREN_ECHO_RE);
-  if (paren) {
-    const echo = paren[1].trim();
-    const main = rawText.replace(PAREN_ECHO_RE, '').trim();
-    if (main.length >= 2 && echo.length >= 2) {
-      return { mainText: main, echoText: echo };
+  return { mainText: rawText.trim() };
+}
+
+/**
+ * Extracts trailing parenthesized backing-vocal / repeated phrases such as
+ * `In the delicest of fabric, we can have it all (We can have it all)`
+ * AFTER enhanced verbatim `<mm:ss.xxx>` tags are parsed into `words`.
+ * Slices the parenthesized tokens out of `words` AND computes exact millisecond
+ * `echoStartTime` / `echoEndTime` from those verbatim word timestamps!
+ */
+function splitTrailingParenEcho(
+  cleanText: string,
+  words?: LyricWord[]
+): {
+  mainText: string;
+  words?: LyricWord[];
+  echoText?: string;
+  echoStartTime?: number;
+  echoEndTime?: number;
+} {
+  const m = cleanText.match(TRAILING_PAREN_ECHO_RE);
+  if (!m) {
+    return { mainText: cleanText, words };
+  }
+
+  const mainCandidate = m[1].trim();
+  const echoCandidate = m[2].trim();
+  if (mainCandidate.length < 2 || !isVocalParenEcho(echoCandidate)) {
+    return { mainText: cleanText, words };
+  }
+
+  if (!words || words.length === 0) {
+    return { mainText: mainCandidate, words: undefined, echoText: echoCandidate };
+  }
+
+  // Reconstruct exact joined string from `words` to locate the opening parenthesis index
+  const joined = words.map((w) => w.text).join('');
+  const joinedMatch = joined.match(TRAILING_PAREN_ECHO_RE);
+  if (!joinedMatch) {
+    return { mainText: mainCandidate, words, echoText: echoCandidate };
+  }
+
+  // Opening paren starts right after the main phrase + optional whitespace
+  const openParenIdx = joined.lastIndexOf(
+    '(',
+    joined.length - 1
+  );
+  const openFullIdx = joined.lastIndexOf('（', joined.length - 1);
+  const parenStart = Math.max(openParenIdx, openFullIdx);
+  if (parenStart < mainCandidate.length) {
+    return { mainText: mainCandidate, words, echoText: echoCandidate };
+  }
+
+  const mainWords: LyricWord[] = [];
+  const echoWords: LyricWord[] = [];
+  let cursor = 0;
+
+  for (const w of words) {
+    const wStart = cursor;
+    const wEnd = cursor + w.text.length;
+    cursor = wEnd;
+
+    if (wEnd <= parenStart) {
+      mainWords.push(w);
+    } else if (wStart >= parenStart) {
+      echoWords.push(w);
+    } else {
+      // Token straddles the opening parenthesis (e.g. "all (" or "all (We")
+      const splitOffset = parenStart - wStart;
+      const ratio = splitOffset / Math.max(1, w.text.length);
+      const midTime = w.startTime + (w.endTime - w.startTime) * ratio;
+      const leftText = w.text.slice(0, splitOffset);
+      const rightText = w.text.slice(splitOffset);
+      if (leftText.trim().length > 0) {
+        mainWords.push({
+          text: leftText,
+          startTime: w.startTime,
+          endTime: Math.max(w.startTime + 0.05, midTime),
+        });
+      }
+      if (rightText.length > 0) {
+        echoWords.push({
+          text: rightText,
+          startTime: midTime,
+          endTime: Math.max(midTime + 0.05, w.endTime),
+        });
+      }
     }
   }
 
-  return { mainText: rawText.trim() };
+  // Trim trailing whitespace-only tokens from mainWords so foreground typography stays centered
+  while (mainWords.length > 0 && mainWords[mainWords.length - 1].text.trim() === '') {
+    mainWords.pop();
+  }
+  if (mainWords.length > 0) {
+    const last = mainWords[mainWords.length - 1];
+    const trimmedRight = last.text.replace(/\s+$/, '');
+    if (trimmedRight !== last.text) {
+      mainWords[mainWords.length - 1] = { ...last, text: trimmedRight };
+    }
+  }
+
+  // Compute exact backing-vocal start/end timestamps from the parenthesized words
+  const meaningfulEchoWords = echoWords.filter(
+    (w) => w.text.replace(/[（()\s.,!?~，。！？～…]+/g, '').length > 0
+  );
+  const timedEchoWords = meaningfulEchoWords.length > 0 ? meaningfulEchoWords : echoWords;
+  const echoStartTime = timedEchoWords.length > 0 ? timedEchoWords[0].startTime : undefined;
+  const rawEchoEnd =
+    timedEchoWords.length > 0 ? timedEchoWords[timedEchoWords.length - 1].endTime : undefined;
+  const echoEndTime =
+    echoStartTime !== undefined && rawEchoEnd !== undefined
+      ? Math.max(rawEchoEnd + 0.55, echoStartTime + 1.35)
+      : undefined;
+
+  const finalMainText =
+    mainWords.length > 0 ? mainWords.map((w) => w.text).join('').trim() : mainCandidate;
+
+  return {
+    mainText: finalMainText || mainCandidate,
+    words: mainWords.length > 0 ? mainWords : undefined,
+    echoText: echoCandidate,
+    echoStartTime,
+    echoEndTime,
+  };
 }
 
 /**
@@ -143,12 +273,31 @@ export function parseLrc(raw: string | undefined, trackDuration = 240): LyricLin
       continue;
     }
 
-    const { mainText, echoText, echoStartTime, echoEndTime } = extractInlineEcho(textPart, globalOffsetSec);
+    const explicitEcho = extractExplicitEcho(textPart, globalOffsetSec);
 
     for (const t of times) {
-      const { cleanText, words } = parseEnhancedWords(mainText, t);
-      if (cleanText) {
-        entries.push({ startTime: t, text: cleanText, echoText, echoStartTime, echoEndTime, words });
+      const parsed = parseEnhancedWords(explicitEcho.mainText, t);
+      if (!parsed.cleanText) continue;
+
+      if (explicitEcho.echoText) {
+        entries.push({
+          startTime: t,
+          text: parsed.cleanText,
+          echoText: explicitEcho.echoText,
+          echoStartTime: explicitEcho.echoStartTime,
+          echoEndTime: explicitEcho.echoEndTime,
+          words: parsed.words,
+        });
+      } else {
+        const split = splitTrailingParenEcho(parsed.cleanText, parsed.words);
+        entries.push({
+          startTime: t,
+          text: split.mainText,
+          echoText: split.echoText,
+          echoStartTime: split.echoStartTime,
+          echoEndTime: split.echoEndTime,
+          words: split.words,
+        });
       }
     }
   }
@@ -163,9 +312,10 @@ export function parseLrc(raw: string | undefined, trackDuration = 240): LyricLin
     const next = entries[i + 1];
     let endTime = next ? next.startTime : Math.max(cur.startTime + 4.5, trackDuration);
     const lastWordEnd = cur.words && cur.words.length > 0 ? cur.words[cur.words.length - 1].endTime : 0;
+    const vocalEnd = Math.max(lastWordEnd, cur.echoEndTime ?? 0);
     const maxHold = Math.max(5.5, Math.min(12.0, cur.text.length * 0.65 + 2.8));
     if (!next || next.text !== '') {
-      endTime = Math.min(endTime, Math.max(cur.startTime + maxHold, lastWordEnd + 0.6));
+      endTime = Math.min(endTime, Math.max(cur.startTime + maxHold, vocalEnd + 0.6));
     }
 
     result.push({

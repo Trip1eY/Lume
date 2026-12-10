@@ -1303,6 +1303,18 @@ body,
   border-bottom: 1px solid rgba(20, 24, 28, 0.06);
 }
 
+.left-drawer-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 8px 10px;
+}
+
+.left-drawer-tabs-4 .tweak-tab {
+  font-size: 11px;
+  padding: 6px 4px;
+  white-space: nowrap;
+}
+
 .glass-drawer.is-dark .left-drawer-tabs {
   border-bottom-color: rgba(255, 255, 255, 0.07);
 }
@@ -2536,6 +2548,29 @@ body,
   display: flex;
   flex-direction: column;
   gap: 13px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(20, 24, 28, 0.2) transparent;
+}
+
+.update-modal.is-dark .update-modal-body {
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.update-modal-body::-webkit-scrollbar {
+  width: 5px;
+}
+
+.update-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.update-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(20, 24, 28, 0.2);
+  border-radius: 99px;
+}
+
+.update-modal.is-dark .update-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .update-drop-card {
@@ -2848,4 +2883,8 @@ body,
 
 .spin-icon {
   animation: lumeSpin 900ms linear infinite;
+}
+
+.seg-btn-span3 {
+  grid-column: span 3;
 }

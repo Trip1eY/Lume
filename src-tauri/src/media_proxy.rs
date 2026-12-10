@@ -41,6 +41,14 @@ fn is_kugou_host(low: &str) -> bool {
         || low.ends_with(".kgcdn.com")
 }
 
+fn is_qq_host(low: &str) -> bool {
+    low.ends_with(".qq.com")
+        || low == "y.qq.com"
+        || low.ends_with(".gtimg.cn")
+        || low.ends_with(".qpic.cn")
+        || low.ends_with(".qlogo.cn")
+}
+
 fn is_allowed_host(url_str: &str) -> bool {
     let Ok(u) = Url::parse(url_str) else {
         return false;
@@ -57,6 +65,7 @@ fn is_allowed_host(url_str: &str) -> bool {
         || low == "music.163.com"
         || low.ends_with(".126.com")
         || is_kugou_host(&low)
+        || is_qq_host(&low)
 }
 
 async fn write_error(stream: &mut TcpStream, status: &str, msg: &str) {
@@ -135,6 +144,8 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         .map(|h| {
             if is_kugou_host(&h) {
                 "https://www.kugou.com/"
+            } else if is_qq_host(&h) {
+                "https://y.qq.com/"
             } else {
                 "https://music.163.com/"
             }
@@ -176,6 +187,8 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
             "audio/flac"
         } else if low_target.contains(".m4a") {
             "audio/mp4"
+        } else if low_target.contains(".ogg") {
+            "audio/ogg"
         } else {
             raw_ct
         }

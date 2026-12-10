@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 
 export interface ChangelogEntry {
   version: string;
@@ -8,6 +8,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.0',
+    date: '2026-12-10',
+    summary: '原生接入 QQ 音乐、括号和声飘影回声与 3 款全空间 3D 新特效',
+    changes: [
+      '原生纯 Rust 接入「QQ 音乐」：支持微信扫码 / QQ 扫码登录、自动静默续期、「我喜欢」与云歌单、猜你喜欢漫游 FM、个人雷达、新歌推荐、全曲库搜索及 QRC 毫秒级逐字歌词',
+      '升级背景飘影回声引擎：自动识别歌词末尾中英文括号和声并剥离为精准卡点的背景飘影回声，长英文和声自适应缩放',
+      '新增 3 款全空间沉浸式 3D 特效（替换原悬浮棱镜）：「流光光栅」（长虹玻璃竖向折射 + 左右双侧音频驱动涟漪）、「水镜涟漪」与柔滑护眼的「时空光廊」',
+    ],
+  },
   {
     version: '0.4.0',
     date: '2026-12-10',

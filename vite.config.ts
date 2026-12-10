@@ -2,11 +2,12 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { neteaseDevPlugin } from './neteaseDevPlugin';
 import { kugouDevPlugin } from './kugouDevPlugin';
+import { qqmusicDevPlugin } from './qqmusicDevPlugin';
 
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [react(), neteaseDevPlugin(), kugouDevPlugin()],
+  plugins: [react(), neteaseDevPlugin(), kugouDevPlugin(), qqmusicDevPlugin()],
   clearScreen: false,
   server: {
     port: 1420,

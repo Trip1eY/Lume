@@ -139,8 +139,19 @@ export function loadSettings(): TweakSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    const parsed = JSON.parse(raw) as Partial<TweakSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const parsed = JSON.parse(raw) as Omit<Partial<TweakSettings>, 'spatialEffect'> & {
+      spatialEffect?: string;
+    };
+    // Seamlessly migrate retired or experimental spatial effect IDs to optical_grating
+    if (
+      parsed.spatialEffect === 'floating_prism' ||
+      parsed.spatialEffect === 'tyndall_rays' ||
+      parsed.spatialEffect === 'liquid_glass' ||
+      parsed.spatialEffect === 'dot_morph'
+    ) {
+      parsed.spatialEffect = 'optical_grating';
+    }
+    return { ...DEFAULT_SETTINGS, ...(parsed as Partial<TweakSettings>) };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

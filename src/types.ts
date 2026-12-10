@@ -102,6 +102,48 @@ export interface KugouTrackItem {
   reason?: string;
 }
 
+export interface QqMusicUser {
+  musicid: string;
+  nickname: string;
+  avatarUrl: string;
+  vipType: number; // 0 = 普通, 1 = 绿钻, 2 = 超级会员
+  loginType: number; // 1 = 微信, 2 = QQ
+}
+
+export interface QqMusicSessionInfo {
+  loggedIn: boolean;
+  user?: QqMusicUser | null;
+  likedMids: string[];
+  proxyBaseUrl?: string;
+}
+
+export interface QqMusicPlaylist {
+  id: string;
+  dirId: number;
+  name: string;
+  coverUrl: string;
+  trackCount: number;
+  creator?: string;
+  isLikedList?: boolean;
+}
+
+export interface QqMusicTrackItem {
+  id: number;
+  mid: string;
+  mediaMid: string;
+  vs0?: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  albumMid: string;
+  duration: number;
+  coverUrl?: string;
+  payPlay: number;
+  hasFlac: boolean;
+  has320: boolean;
+  reason?: string;
+}
+
 export interface Track {
   id: string;
   title: string;
@@ -124,6 +166,11 @@ export interface Track {
   kugouAlbumId?: string;
   kugouAlbumAudioId?: number;
   kugouPrivilege?: number;
+  qqMid?: string;
+  qqMediaMid?: string;
+  qqSongId?: number;
+  qqVs0?: string;
+  qqPayPlay?: number;
   qualityLabel?: string;
 }
 
@@ -169,7 +216,9 @@ export type SpatialEffectType =
   | 'starlight_field'
   | 'acoustic_rings'
   | 'aurora_wave'
-  | 'floating_prism'
+  | 'optical_grating'
+  | 'water_ripples'
+  | 'light_corridor'
   | 'none';
 
 export interface TweakSettings {
