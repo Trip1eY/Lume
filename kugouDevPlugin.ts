@@ -92,6 +92,7 @@ async function kgReq(opts: {
   signMode?: 'android' | 'web';
   xRouter?: string;
   contentType?: string;
+  cookie?: string;
   dfid: string;
   mid: string;
   userid?: number;
@@ -139,6 +140,7 @@ async function kgReq(opts: {
     'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
   };
   if (opts.xRouter) headers['x-router'] = opts.xRouter;
+  if (opts.cookie) headers['Cookie'] = opts.cookie;
   if (opts.contentType) headers['Content-Type'] = opts.contentType;
   else if (opts.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8';
 
@@ -400,6 +402,28 @@ export function kugouDevPlugin(): Plugin {
           if (p === '/api/kugou/session') {
             const s = loadSession();
             if (s) {
+              if (!s.vipToken || !s.vipType) {
+                for (const busi of ['kugou', 'concept']) {
+                  try {
+                    const vr = await kgReq({
+                      method: 'GET',
+                      url: 'https://kugouvip.kugou.com/v1/get_union_vip',
+                      params: { busi_type: busi },
+                      dfid: s.dfid,
+                      mid: s.mid,
+                      userid: s.userid,
+                      token: s.token,
+                    });
+                    const vd = vr?.data || {};
+                    const vt = Number(vd.vip_type || 0);
+                    const vtok = String(vd.vip_token || '');
+                    if (vt > s.vipType) s.vipType = vt;
+                    if (vtok && !s.vipToken) s.vipToken = vtok;
+                    if (s.vipToken && s.vipType > 0) break;
+                  } catch {}
+                }
+                saveSession(s);
+              }
               return sendJson(res, 200, {
                 loggedIn: true,
                 user: {
@@ -468,6 +492,25 @@ export function kugouDevPlugin(): Plugin {
                 vipToken: String(d.vip_token || ''),
                 savedAt: new Date().toISOString(),
               };
+              for (const busi of ['kugou', 'concept']) {
+                try {
+                  const vr = await kgReq({
+                    method: 'GET',
+                    url: 'https://kugouvip.kugou.com/v1/get_union_vip',
+                    params: { busi_type: busi },
+                    dfid: dev.dfid,
+                    mid: dev.mid,
+                    userid: sess.userid,
+                    token: sess.token,
+                  });
+                  const vd = vr?.data || {};
+                  const vt = Number(vd.vip_type || 0);
+                  const vtok = String(vd.vip_token || '');
+                  if (vt > sess.vipType) sess.vipType = vt;
+                  if (vtok && !sess.vipToken) sess.vipToken = vtok;
+                  if (sess.vipToken && sess.vipType > 0) break;
+                } catch {}
+              }
               saveSession(sess);
               return sendJson(res, 200, {
                 status: 4,
@@ -635,19 +678,59 @@ export function kugouDevPlugin(): Plugin {
             else if (quality === 'exhigh') { push(hqHash, '320', '极高 320k'); push(hash, '128', '标准 128k'); }
             else { push(hash, '128', '标准 128k'); push(hqHash, '320', '极高 320k'); }
 
-            const tryFetch = async (h: string, qcode: string, freePart: number) => {
+            if (!s.vipToken || !s.vipType) {
+              for (const busi of ['kugou', 'concept']) {
+                try {
+                  const vr = await kgReq({
+                    method: 'GET',
+                    url: 'https://kugouvip.kugou.com/v1/get_union_vip',
+                    params: { busi_type: busi },
+                    dfid: s.dfid,
+                    mid: s.mid,
+                    userid: s.userid,
+                    token: s.token,
+                  });
+                  const vd = vr?.data || {};
+                  const vt = Number(vd.vip_type || 0);
+                  const vtok = String(vd.vip_token || '');
+                  if (vt > s.vipType) s.vipType = vt;
+                  if (vtok && !s.vipToken) s.vipToken = vtok;
+                  if (s.vipToken && s.vipType > 0) break;
+                } catch {}
+              }
+              saveSession(s);
+            }
+
+            const cookieParts = [
+              `KugouID=${s.userid}`,
+              `t=${s.token}`,
+              `token=${s.token}`,
+              `userid=${s.userid}`,
+              `mid=${s.mid}`,
+              `dfid=${s.dfid}`,
+              `appid=${APPID}`,
+            ];
+            if (s.vipToken) cookieParts.push(`vip_token=${s.vipToken}`);
+            if (s.vipType > 0) cookieParts.push(`vip_type=${s.vipType}`);
+            const cookieHdr = cookieParts.join('; ');
+
+            const tryFetch = async (h: string, qcode: string, freePart: number, cv: number) => {
               const lh = h.toLowerCase();
+              const reqParams: Record<string, string | number> = {
+                album_id: albumId, area_code: 1, hash: lh, ssa_flag: 'is_fromtrack', version: cv,
+                page_id: 151369488, quality: qcode, album_audio_id: albumAudioId, behavior: 'play',
+                pid: 2, cmd: 26, pidversion: 3001, IsFreePart: freePart,
+                ppage_id: '463467626,350369493,788954147', cdnBackup: 1, module: '', clientver: cv,
+                key: md5Hex(`${lh}${SIGNKEY_SALT}${APPID}${s.mid}${s.userid}`),
+              };
+              if (s.vipToken) reqParams.vip_token = s.vipToken;
+              if (s.vipType > 0) reqParams.vip_type = s.vipType;
               return kgReq({
                 method: 'GET',
                 url: 'https://gateway.kugou.com/v5/url',
-                params: {
-                  album_id: albumId, area_code: 1, hash: lh, ssa_flag: 'is_fromtrack', version: 11430,
-                  page_id: 151369488, quality: qcode, album_audio_id: albumAudioId, behavior: 'play',
-                  pid: 2, cmd: 26, pidversion: 3001, IsFreePart: freePart,
-                  ppage_id: '463467626,350369493,788954147', cdnBackup: 1, module: '', clientver: 11430,
-                  key: md5Hex(`${lh}${SIGNKEY_SALT}${APPID}${s.mid}${s.userid}`),
-                },
+                params: reqParams,
                 xRouter: 'trackercdn.kugou.com',
+                cookie: cookieHdr,
                 dfid: s.dfid,
                 mid: s.mid,
                 userid: s.userid,
@@ -655,21 +738,29 @@ export function kugouDevPlugin(): Plugin {
               });
             };
 
-            for (const [h, qcode, label] of attempts) {
-              const r = await tryFetch(h, qcode, 0);
-              const rawUrl = r?.url?.[0] || r?.backupUrl?.[0];
-              if (rawUrl) {
-                return sendJson(res, 200, {
-                  url: `/api/kugou/media?url=${encodeURIComponent(rawUrl)}`,
-                  quality: label,
-                  bitrate: Number(r?.bitRate || 0),
-                  format: r?.extName || (qcode === 'flac' ? 'flac' : 'mp3'),
-                  isTrial: Number(r?.priv_status) === 2,
-                  message: null,
-                });
+            let trialFallback: any = null;
+            for (const cv of [CLIENTVER, 11430]) {
+              for (const [h, qcode, label] of attempts) {
+                const r = await tryFetch(h, qcode, 0, cv);
+                const rawUrl = r?.url?.[0] || r?.backupUrl?.[0];
+                if (rawUrl) {
+                  const isTrial = Number(r?.priv_status) === 2 || Number(r?.status) === 2;
+                  const payload = {
+                    url: `/api/kugou/media?url=${encodeURIComponent(rawUrl)}`,
+                    quality: label,
+                    bitrate: Number(r?.bitRate || 0),
+                    format: r?.extName || (qcode === 'flac' ? 'flac' : 'mp3'),
+                    isTrial,
+                    message: isTrial ? '该曲目当前仅可播放试听片段' : null,
+                  };
+                  if (!isTrial) return sendJson(res, 200, payload);
+                  if (!trialFallback) trialFallback = payload;
+                  break;
+                }
               }
             }
-            const trial = await tryFetch(hash, '128', 1);
+            if (trialFallback) return sendJson(res, 200, trialFallback);
+            const trial = await tryFetch(hash, '128', 1, CLIENTVER);
             const tUrl = trial?.url?.[0];
             if (tUrl) {
               return sendJson(res, 200, {

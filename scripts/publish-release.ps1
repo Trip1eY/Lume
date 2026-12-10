@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.5.0",
+  [string]$Version = "0.5.1",
   [string]$Owner = "Trip1eY",
   [string]$Repo = "Lume"
 )
@@ -14,7 +14,8 @@ $zipPath = Join-Path $root ("release\Lume-v{0}-update.zip" -f $Version)
 $setupPath = Join-Path $root ("src-tauri\target\release\bundle\nsis\Lume_{0}_x64-setup.exe" -f $Version)
 
 if (!(Test-Path $zipPath)) { throw "Update ZIP not found: $zipPath (run scripts/pack-update-zip.ps1 first)" }
-if (!(Test-Path $setupPath)) { throw "NSIS Setup not found: $setupPath (run npx tauri bundle --bundles nsis first)" }
+$assetsToUpload = @($zipPath)
+if (Test-Path $setupPath) { $assetsToUpload += $setupPath }
 
 # Obtain GitHub token from Windows Git Credential Manager (never hardcoded!)
 $env:GCM_INTERACTIVE = "never"
@@ -75,7 +76,7 @@ try {
 
 $uploadBase = "https://uploads.github.com/repos/$Owner/$Repo/releases/$($release.id)/assets"
 
-foreach ($filePath in @($zipPath, $setupPath)) {
+foreach ($filePath in $assetsToUpload) {
   $fileName = Split-Path -Leaf $filePath
   # Delete existing asset with same name if re-uploading
   $existing = $release.assets | Where-Object { $_.name -eq $fileName } | Select-Object -First 1

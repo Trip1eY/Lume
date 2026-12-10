@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.5.0",
+  [string]$Version = "0.5.1",
   [string]$Date = (Get-Date -Format "yyyy-MM-dd")
 )
 
@@ -26,9 +26,8 @@ try {
     date = $Date
     payload = "lume-player.exe"
     notes = @(
-      "原生纯 Rust 接入 QQ 音乐：微信/QQ 扫码登录、云歌单、猜你喜欢 FM、新歌搜索与 QRC 毫秒级逐字歌词",
-      "歌词末尾括号和声自动剥离并精准对齐为背景飘影回声，长英文回声自适应缩放",
-      "新增 3 款全空间 3D 特效：「流光光栅」（长虹玻璃 + 左右声波涟漪）、「水镜涟漪」与柔滑护眼的「时空光廊」"
+      "修复酷狗音乐 VIP 账号仍触发 30 秒试听的问题（补齐 v5/url 的 vip_token、vip_type 与主版 Cookie 鉴权）",
+      "支持启动时为已登录的酷狗旧会话自动静默刷新主版 VIP 凭证，无需重新扫码"
     )
   }
 

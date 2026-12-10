@@ -7,7 +7,7 @@ use crate::kugou_crypto::{
 use crate::media_proxy::{proxy_base_url, wrap_media_url, wrap_media_url_preserve_scheme};
 use crate::netease_crypto::md5_hex;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -217,6 +217,7 @@ async fn kg_request_raw(
     sign_mode: SignMode,
     x_router: Option<&str>,
     content_type: Option<&str>,
+    cookie_header: Option<&str>,
     dfid: &str,
     mid: &str,
     userid: i64,
@@ -281,6 +282,13 @@ async fn kg_request_raw(
             headers.insert("x-router", v);
         }
     }
+    if let Some(ck) = cookie_header {
+        if !ck.trim().is_empty() {
+            if let Ok(v) = HeaderValue::from_str(ck) {
+                headers.insert(COOKIE, v);
+            }
+        }
+    }
     if let Some(ct_hdr) = content_type {
         if let Ok(v) = HeaderValue::from_str(ct_hdr) {
             headers.insert(CONTENT_TYPE, v);
@@ -337,6 +345,7 @@ async fn kg_request_json(
         sign_mode,
         x_router,
         None,
+        None,
         dfid,
         mid,
         userid,
@@ -347,6 +356,83 @@ async fn kg_request_json(
     let text = String::from_utf8_lossy(&raw);
     serde_json::from_str::<Value>(&text)
         .map_err(|e| format!("解析酷狗接口响应失败: {e}"))
+}
+
+async fn kg_request_json_with_cookie(
+    method: &str,
+    full_url: &str,
+    extra_params: Vec<(String, String)>,
+    body: Option<Value>,
+    sign_mode: SignMode,
+    x_router: Option<&str>,
+    cookie_header: Option<&str>,
+    dfid: &str,
+    mid: &str,
+    userid: i64,
+    token: &str,
+) -> Result<Value, String> {
+    let body_text = body.map(|v| serde_json::to_string(&v).unwrap_or_default());
+    let raw = kg_request_raw(
+        method,
+        full_url,
+        extra_params,
+        body_text,
+        sign_mode,
+        x_router,
+        None,
+        cookie_header,
+        dfid,
+        mid,
+        userid,
+        token,
+        false,
+    )
+    .await?;
+    let text = String::from_utf8_lossy(&raw);
+    serde_json::from_str::<Value>(&text)
+        .map_err(|e| format!("解析酷狗接口响应失败: {e}"))
+}
+
+async fn fetch_union_vip_details(
+    dfid: &str,
+    mid: &str,
+    userid: i64,
+    token: &str,
+) -> (i64, String) {
+    let mut best_type = 0i64;
+    let mut best_token = String::new();
+    for busi in ["kugou", "concept"] {
+        if let Ok(vip_info) = kg_request_json(
+            "GET",
+            "https://kugouvip.kugou.com/v1/get_union_vip",
+            vec![("busi_type".to_string(), busi.to_string())],
+            None,
+            SignMode::Android,
+            None,
+            dfid,
+            mid,
+            userid,
+            token,
+        )
+        .await
+        {
+            if let Some(vd) = vip_info.get("data") {
+                let vt = value_as_i64(vd.get("vip_type"));
+                if vt > best_type {
+                    best_type = vt;
+                }
+                if best_token.is_empty() {
+                    if let Some(vtok) = non_empty_str(vd.get("vip_token")) {
+                        best_token = vtok;
+                    }
+                }
+            }
+        }
+        if !best_token.is_empty() && best_type > 0 {
+            break;
+        }
+    }
+    (best_type, best_token)
 }
 
 async fn register_device(guid: &str, mid: &str) -> Result<String, String> {
@@ -408,6 +494,7 @@ async fn register_device(guid: &str, mid: &str) -> Result<String, String> {
         SignMode::Android,
         None,
         Some("text/plain"),
+        None,
         "-",
         mid,
         0,
@@ -675,7 +762,20 @@ fn parse_kugou_track(item: &Value) -> Option<KugouTrackItem> {
 // ===== Public Async API Functions =====
 
 pub async fn get_session_info() -> Result<KugouSessionInfo, String> {
-    if let Some(sess) = load_session() {
+    if let Some(mut sess) = load_session() {
+        // Lazily hydrate/refresh VIP type & vip_token for existing sessions (e.g., upgraded from older builds)
+        if sess.vip_token.trim().is_empty() || sess.vip_type <= 0 {
+            let (vt, vtok) = fetch_union_vip_details(&sess.dfid, &sess.mid, sess.userid, &sess.token).await;
+            if vt > sess.vip_type || (!vtok.is_empty() && sess.vip_token.is_empty()) {
+                if vt > 0 {
+                    sess.vip_type = vt;
+                }
+                if !vtok.is_empty() {
+                    sess.vip_token = vtok;
+                }
+                let _ = save_session(&sess);
+            }
+        }
         let avatar_url = normalize_kugou_cover(&sess.avatar_url).unwrap_or(sess.avatar_url);
         return Ok(KugouSessionInfo {
             logged_in: true,
@@ -836,30 +936,13 @@ pub async fn qr_check(qr_key: &str) -> Result<KugouQrCheckResult, String> {
                 }
             }
 
-            // Check VIP union detail
-            if let Ok(vip_info) = kg_request_json(
-                "GET",
-                "https://kugouvip.kugou.com/v1/get_union_vip",
-                vec![("busi_type".to_string(), "concept".to_string())],
-                None,
-                SignMode::Android,
-                None,
-                &dev.dfid,
-                &dev.mid,
-                userid,
-                &token,
-            )
-            .await
-            {
-                if let Some(vd) = vip_info.get("data") {
-                    let vt = value_as_i64(vd.get("vip_type"));
-                    if vt > 0 {
-                        vip_type = vt;
-                    }
-                    if let Some(vtok) = non_empty_str(vd.get("vip_token")) {
-                        vip_token = vtok;
-                    }
-                }
+            // Check VIP union detail (try main edition "kugou" first, then "concept")
+            let (vt, vtok) = fetch_union_vip_details(&dev.dfid, &dev.mid, userid, &token).await;
+            if vt > 0 {
+                vip_type = vt;
+            }
+            if !vtok.is_empty() {
+                vip_token = vtok;
             }
 
             let sess = StoredKugouSession {
@@ -1194,43 +1277,71 @@ async fn request_v5_url(
     album_id: &str,
     album_audio_id: i64,
     free_part: bool,
+    clientver_override: &str,
 ) -> Result<Value, String> {
     let lower_hash = hash.trim().to_ascii_lowercase();
     let skey = sign_track_key(&lower_hash, KUGOU_APPID, &sess.mid, sess.userid);
     let aid_num: i64 = album_id.trim().parse().unwrap_or(0);
 
-    kg_request_json(
+    let mut params = vec![
+        ("album_id".to_string(), aid_num.to_string()),
+        ("area_code".to_string(), "1".to_string()),
+        ("hash".to_string(), lower_hash),
+        ("ssa_flag".to_string(), "is_fromtrack".to_string()),
+        ("version".to_string(), clientver_override.to_string()),
+        ("page_id".to_string(), "151369488".to_string()),
+        ("quality".to_string(), quality_code.to_string()),
+        ("album_audio_id".to_string(), album_audio_id.to_string()),
+        ("behavior".to_string(), "play".to_string()),
+        ("pid".to_string(), "2".to_string()),
+        ("cmd".to_string(), "26".to_string()),
+        ("pidversion".to_string(), "3001".to_string()),
+        (
+            "IsFreePart".to_string(),
+            if free_part { "1" } else { "0" }.to_string(),
+        ),
+        (
+            "ppage_id".to_string(),
+            "463467626,350369493,788954147".to_string(),
+        ),
+        ("cdnBackup".to_string(), "1".to_string()),
+        ("module".to_string(), String::new()),
+        ("clientver".to_string(), clientver_override.to_string()),
+        ("key".to_string(), skey),
+    ];
+
+    if !sess.vip_token.trim().is_empty() {
+        params.push(("vip_token".to_string(), sess.vip_token.trim().to_string()));
+    }
+    if sess.vip_type > 0 {
+        params.push(("vip_type".to_string(), sess.vip_type.to_string()));
+    }
+
+    let mut cookie_parts = vec![
+        format!("KugouID={}", sess.userid),
+        format!("t={}", sess.token),
+        format!("token={}", sess.token),
+        format!("userid={}", sess.userid),
+        format!("mid={}", sess.mid),
+        format!("dfid={}", sess.dfid),
+        format!("appid={}", KUGOU_APPID),
+    ];
+    if !sess.vip_token.trim().is_empty() {
+        cookie_parts.push(format!("vip_token={}", sess.vip_token.trim()));
+    }
+    if sess.vip_type > 0 {
+        cookie_parts.push(format!("vip_type={}", sess.vip_type));
+    }
+    let cookie_hdr = cookie_parts.join("; ");
+
+    kg_request_json_with_cookie(
         "GET",
         "https://gateway.kugou.com/v5/url",
-        vec![
-            ("album_id".to_string(), aid_num.to_string()),
-            ("area_code".to_string(), "1".to_string()),
-            ("hash".to_string(), lower_hash),
-            ("ssa_flag".to_string(), "is_fromtrack".to_string()),
-            ("version".to_string(), "11430".to_string()),
-            ("page_id".to_string(), "151369488".to_string()),
-            ("quality".to_string(), quality_code.to_string()),
-            ("album_audio_id".to_string(), album_audio_id.to_string()),
-            ("behavior".to_string(), "play".to_string()),
-            ("pid".to_string(), "2".to_string()),
-            ("cmd".to_string(), "26".to_string()),
-            ("pidversion".to_string(), "3001".to_string()),
-            (
-                "IsFreePart".to_string(),
-                if free_part { "1" } else { "0" }.to_string(),
-            ),
-            (
-                "ppage_id".to_string(),
-                "463467626,350369493,788954147".to_string(),
-            ),
-            ("cdnBackup".to_string(), "1".to_string()),
-            ("module".to_string(), String::new()),
-            ("clientver".to_string(), "11430".to_string()),
-            ("key".to_string(), skey),
-        ],
+        params,
         None,
         SignMode::Android,
         Some("trackercdn.kugou.com"),
+        Some(&cookie_hdr),
         &sess.dfid,
         &sess.mid,
         sess.userid,
@@ -1248,7 +1359,19 @@ pub async fn get_song_url(
     sq_hash: Option<&str>,
     res_hash: Option<&str>,
 ) -> Result<KugouStreamResult, String> {
-    let sess = require_session()?;
+    let mut sess = require_session()?;
+    if sess.vip_token.trim().is_empty() || sess.vip_type <= 0 {
+        let (vt, vtok) = fetch_union_vip_details(&sess.dfid, &sess.mid, sess.userid, &sess.token).await;
+        if vt > sess.vip_type || (!vtok.is_empty() && sess.vip_token.is_empty()) {
+            if vt > 0 {
+                sess.vip_type = vt;
+            }
+            if !vtok.is_empty() {
+                sess.vip_token = vtok;
+            }
+            let _ = save_session(&sess);
+        }
+    }
     let aid = album_id.unwrap_or("0");
     let aaid = album_audio_id.unwrap_or(0);
 
@@ -1285,50 +1408,71 @@ pub async fn get_song_url(
         }
     }
 
-    // 1. Try full-track playback first
-    for (h, qcode, label) in &attempts {
-        if let Ok(val) = request_v5_url(&sess, h, qcode, aid, aaid, false).await {
-            let raw_url = val
-                .get("url")
-                .and_then(|u| u.as_array())
-                .and_then(|a| a.first())
-                .and_then(|s| s.as_str())
-                .or_else(|| {
-                    val.get("backupUrl")
-                        .and_then(|u| u.as_array())
-                        .and_then(|a| a.first())
-                        .and_then(|s| s.as_str())
-                });
-            if let Some(u) = raw_url {
-                if !u.trim().is_empty() {
-                    let bitrate = value_as_i64(val.get("bitRate"));
-                    let ext = non_empty_str(val.get("extName")).unwrap_or_else(|| {
-                        if *qcode == "flac" || *qcode == "high" {
-                            "flac".to_string()
-                        } else {
-                            "mp3".to_string()
+    // 1. Try full-track playback first (main clientver 20489, then fallback 11430)
+    let clientver_str = KUGOU_CLIENTVER.to_string();
+    let mut trial_fallback: Option<KugouStreamResult> = None;
+
+    'outer: for cv in [clientver_str.as_str(), "11430"] {
+        for (h, qcode, label) in &attempts {
+            if let Ok(val) = request_v5_url(&sess, h, qcode, aid, aaid, false, cv).await {
+                let raw_url = val
+                    .get("url")
+                    .and_then(|u| u.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|s| s.as_str())
+                    .or_else(|| {
+                        val.get("backupUrl")
+                            .and_then(|u| u.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|s| s.as_str())
+                    });
+                if let Some(u) = raw_url {
+                    if !u.trim().is_empty() {
+                        let bitrate = value_as_i64(val.get("bitRate"));
+                        let ext = non_empty_str(val.get("extName")).unwrap_or_else(|| {
+                            if *qcode == "flac" || *qcode == "high" {
+                                "flac".to_string()
+                            } else {
+                                "mp3".to_string()
+                            }
+                        });
+                        let is_trial = value_as_i64(val.get("priv_status")) == 2
+                            || value_as_i64(val.get("status")) == 2;
+                        let res = KugouStreamResult {
+                            url: Some(wrap_media_url_preserve_scheme(u)),
+                            quality: Some(label.to_string()),
+                            bitrate,
+                            format: Some(ext),
+                            is_trial,
+                            message: if is_trial {
+                                Some("该曲目当前仅可播放试听片段".to_string())
+                            } else {
+                                None
+                            },
+                        };
+                        if !is_trial {
+                            return Ok(res);
                         }
-                    });
-                    let is_trial = value_as_i64(val.get("priv_status")) == 2;
-                    return Ok(KugouStreamResult {
-                        url: Some(wrap_media_url_preserve_scheme(u)),
-                        quality: Some(label.to_string()),
-                        bitrate,
-                        format: Some(ext),
-                        is_trial,
-                        message: if is_trial {
-                            Some("该曲目当前仅可播放试听片段".to_string())
-                        } else {
-                            None
-                        },
-                    });
+                        if trial_fallback.is_none() {
+                            trial_fallback = Some(res);
+                        }
+                        // Don't keep hitting higher qualities if server explicitly returned trial status; try next cv once
+                        break;
+                    }
                 }
             }
         }
+        if trial_fallback.is_some() && cv == "11430" {
+            break 'outer;
+        }
+    }
+
+    if let Some(res) = trial_fallback {
+        return Ok(res);
     }
 
     // 2. Fallback to 60s trial preview (`IsFreePart=1`) for VIP-locked songs
-    if let Ok(val) = request_v5_url(&sess, hash, "128", aid, aaid, true).await {
+    if let Ok(val) = request_v5_url(&sess, hash, "128", aid, aaid, true, &clientver_str).await {
         let raw_url = val
             .get("url")
             .and_then(|u| u.as_array())
@@ -1383,6 +1527,7 @@ pub async fn get_lyrics(
         ],
         None,
         SignMode::Android,
+        None,
         None,
         None,
         &dev.dfid,

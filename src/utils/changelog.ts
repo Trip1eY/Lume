@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.5.1';
 
 export interface ChangelogEntry {
   version: string;
@@ -8,6 +8,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.1',
+    date: '2026-12-10',
+    summary: '修复酷狗音乐 VIP 账号仍触发 30 秒试听的问题',
+    changes: [
+      '修复酷狗取直链接口（v5/url）未携带 vip_token 与 vip_type 导致 VIP 用户仍降级为 30 秒试听的问题',
+      '同步补齐酷狗主版（busi_type=kugou）VIP 权限查询、Cookie 请求头与主版 clientver 参数',
+      '已登录的旧会话打开时自动静默刷新 VIP 凭证，无需重新扫码即可解锁完整曲目播放',
+    ],
+  },
   {
     version: '0.5.0',
     date: '2026-12-10',
