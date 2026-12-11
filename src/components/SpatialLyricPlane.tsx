@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Disc3 } from 'lucide-react';
 import { LyricLine, PaletteColors, Track, TweakSettings } from '../types';
+import {
+  resolveClippedTokenFilter,
+  resolveLyricFontFamily,
+  resolveLyricFontWeight,
+  resolveLyricTextShadow,
+} from '../utils/typography';
 
 interface SpatialLyricPlaneProps {
   lines: LyricLine[];
@@ -18,18 +24,6 @@ interface TimedToken {
   text: string;
   startTime: number;
   endTime: number;
-}
-
-function getFontFamily(style: TweakSettings['fontStyle']): string {
-  switch (style) {
-    case 'editorial_serif':
-      return "'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif";
-    case 'ultra_light':
-      return "'Inter', 'PingFang SC', 'Microsoft YaHei UI', sans-serif";
-    case 'minimal_sans':
-    default:
-      return "'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif";
-  }
 }
 
 function tokenizeLineForSweep(text: string): string[] {
@@ -295,8 +289,11 @@ export const SpatialLyricPlane: React.FC<SpatialLyricPlaneProps> = ({
   // Scale multi-line font cleanly from user's fontSize slider (44 -> ~22.5px, 28 -> 17px, 68 -> 30px)
   const lineFontSize = Math.round(Math.max(17, Math.min(31, settings.fontSize * 0.51)));
   const planeDepth = Math.max(0, Math.min(1.5, settings.spatialDepth)) * 0.85;
-  const fontFamily = getFontFamily(settings.fontStyle);
-  const fontWeight = settings.fontStyle === 'ultra_light' ? 300 : 400;
+  const fontFamily = resolveLyricFontFamily(settings.fontStyle, false);
+  const baseFontWeight = resolveLyricFontWeight(settings.fontStyle, false);
+  const activeFontWeight = resolveLyricFontWeight(settings.fontStyle, true);
+  const lineTextShadow = resolveLyricTextShadow(settings.lyricTextEffect, palette);
+  const activeTokenFilter = resolveClippedTokenFilter(settings.lyricTextEffect, palette);
 
   const shortQuality = useMemo(() => {
     if (!track.qualityLabel) return null;
@@ -415,12 +412,19 @@ export const SpatialLyricPlane: React.FC<SpatialLyricPlaneProps> = ({
                       style={{
                         fontSize: `${lineFontSize}px`,
                         letterSpacing: `${(settings.letterSpacing * 0.6).toFixed(3)}em`,
-                        fontWeight: isActive ? Math.max(500, fontWeight + 100) : fontWeight,
+                        fontWeight: isActive ? activeFontWeight : baseFontWeight,
+                        textShadow:
+                          isActive && settings.lyricRevealMode !== 'line' ? 'none' : lineTextShadow,
                       }}
                       onClick={(e) => handleLineClick(line.startTime, e)}
                     >
                       {isActive && settings.lyricRevealMode !== 'line' ? (
-                        <span className="spatial-plane-active-tokens">
+                        <span
+                          className="spatial-plane-active-tokens"
+                          style={{
+                            filter: activeTokenFilter !== 'none' ? activeTokenFilter : undefined,
+                          }}
+                        >
                           {activeTokens.map((tk, ti) => (
                             <span
                               key={`${line.id}_tk_${ti}`}

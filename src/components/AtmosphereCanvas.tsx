@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { useStageFrameDue } from '../utils/splashTiming';
 import { PaletteColors, TweakSettings } from '../types';
 import { audioEngine } from '../audio/audioEngine';
 import { CameraPose } from '../utils/cameraChoreography';
@@ -130,6 +131,7 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
   coverUrl,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameDue = useStageFrameDue('atmosphere');
   const settingsRef = useRef(settings);
   const paletteRef = useRef(palette);
   const stampsRef = useRef<PaletteStamps | null>(null);
@@ -290,6 +292,7 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
         return;
       }
 
+      if (!frameDue(now, lastNow)) return;
       const dt = Math.min(0.05, (now - lastNow) / 1000);
       lastNow = now;
 
@@ -447,7 +450,7 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [cameraRef]);
+  }, [cameraRef, frameDue]);
 
   return <canvas ref={canvasRef} className="atmosphere-canvas" aria-hidden="true" />;
 };

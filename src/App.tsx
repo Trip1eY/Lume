@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   FmModeKey,
   IslandStage,
@@ -15,17 +15,14 @@ import {
   TweakSettings,
 } from './types';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from './utils/presets';
-import { getBuiltInTracks } from './utils/demoTrack';
 import { findActiveLyricIndex, parseLrc } from './utils/lrcParser';
 import { extractAlbumAccent, ExtractedAccent, resolvePalette } from './utils/colorExtract';
 import { buildShotPlan, CameraPose, CinematicCameraRig } from './utils/cameraChoreography';
 import {
-  formatQualityLabel,
   neteaseFmTrash,
   neteaseGetLyrics,
   neteaseGetPersonalFm,
   neteaseGetSession,
-  neteaseGetSongUrl,
   neteaseLikeSong,
   neteaseMatchLyrics,
 } from './utils/neteaseBridge';
@@ -33,16 +30,16 @@ import {
   kugouGetLyrics,
   kugouGetPersonalFm,
   kugouGetSession,
-  kugouGetSongUrl,
 } from './utils/kugouBridge';
 import {
   qqmusicGetLyrics,
   qqmusicGetPersonalFm,
   qqmusicGetSession,
-  qqmusicGetSongUrl,
   qqmusicLikeSong,
 } from './utils/qqmusicBridge';
 import { audioEngine } from './audio/audioEngine';
+import { PRELOAD_SECONDS } from './audio/crossfadePlayer';
+import { resolveTrackLyrics, resolveTrackSource } from './audio/trackSource';
 import {
   applyUpdatePackageNative,
   buildTrackFromWebFile,
@@ -75,6 +72,8 @@ import { TweakDrawer } from './components/TweakDrawer';
 import { PlaylistDrawer } from './components/PlaylistDrawer';
 import { WindowChrome } from './components/WindowChrome';
 import { UpdateModal } from './components/UpdateModal';
+import { BrandHero } from './components/BrandHero';
+import { PlayerShell } from './components/PlayerShell';
 
 const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg|aac|opus|webm)$/i;
 const LYRIC_EXT_RE = /\.(lrc|txt)$/i;
@@ -178,12 +177,20 @@ function qqItemToTrack(item: QqMusicTrackItem): Track {
   };
 }
 
+type SelectionIntent = 'preload' | 'next' | 'select';
+interface TrackSelection {
+  id: string;
+  quality: NeteaseQuality;
+  intent: SelectionIntent;
+  failed: boolean;
+  onHandoff?: () => void;
+}
+
 export const App: React.FC = () => {
   const isTauri = useMemo(() => isTauriEnv(), []);
-  const builtInTracks = useMemo(() => getBuiltInTracks(), []);
 
-  const [tracks, setTracks] = useState<Track[]>(builtInTracks);
-  const [currentTrackId, setCurrentTrackId] = useState<string>(builtInTracks[0].id);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [currentTrackId, setCurrentTrackId] = useState<string>('');
   const [settings, setSettings] = useState<TweakSettings>(() => loadSettings());
   const [albumAccent, setAlbumAccent] = useState<ExtractedAccent | undefined>(undefined);
 
@@ -191,8 +198,14 @@ export const App: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const audioTimeRef = useRef<number>(0);
-  const [duration, setDuration] = useState(builtInTracks[0].duration);
+  const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
+  const soundingTrackRef = useRef<Track | null>(null);
+  const selectionRef = useRef<TrackSelection | null>(null);
+  const fmRefillRef = useRef('');
+  const fmAdvanceRef = useRef('');
+  const navigationRef = useRef(0);
+  const stationRevisionRef = useRef(0);
   const shuffleHistoryRef = useRef<string[]>([]);
   const shuffleBagRef = useRef<string[]>([]);
 
@@ -202,20 +215,20 @@ export const App: React.FC = () => {
   const [fmActive, setFmActive] = useState(false);
   const [fmMode, setFmMode] = useState<FmModeKey>('DEFAULT');
   const [fmQueue, setFmQueue] = useState<NeteaseTrackItem[]>([]);
-  const fmFetchingRef = useRef(false);
+  const fmFetchingRef = useRef<number | null>(null);
 
   // Native KuGou Music Session & Personal FM state
   const [kugouUser, setKugouUser] = useState<KugouUser | null>(null);
   const [kugouFmActive, setKugouFmActive] = useState(false);
   const [kugouFmQueue, setKugouFmQueue] = useState<KugouTrackItem[]>([]);
-  const kugouFmFetchingRef = useRef(false);
+  const kugouFmFetchingRef = useRef<number | null>(null);
 
   // Native QQ Music Session & Guess-You-Like FM state
   const [qqUser, setQqUser] = useState<QqMusicUser | null>(null);
   const [qqLikedMids, setQqLikedMids] = useState<Set<string>>(() => new Set());
   const [qqFmActive, setQqFmActive] = useState(false);
   const [qqFmQueue, setQqFmQueue] = useState<QqMusicTrackItem[]>([]);
-  const qqFmFetchingRef = useRef(false);
+  const qqFmFetchingRef = useRef<number | null>(null);
 
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [tweakOpen, setTweakOpen] = useState(false);
@@ -229,7 +242,6 @@ export const App: React.FC = () => {
   const autoApplyCancelledRef = useRef(false);
   const autoApplyTimerRef = useRef<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [uiActive, setUiActive] = useState(true);
   const [isDragHover, setIsDragHover] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [viewportSize, setViewportSize] = useState(() => ({
@@ -239,7 +251,6 @@ export const App: React.FC = () => {
 
   const [manualStage, setManualStage] = useState<IslandStage | null>(null);
   const manualTimersRef = useRef<number[]>([]);
-  const idleTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const cameraRigRef = useRef<CinematicCameraRig>(new CinematicCameraRig());
@@ -492,12 +503,12 @@ export const App: React.FC = () => {
     return Math.max(0.84, Math.min(1.52, raw));
   }, [viewportSize.w, viewportSize.h, tweakOpen, playlistOpen]);
 
-  const currentTrackIndex = useMemo(() => {
-    const idx = tracks.findIndex((t) => t.id === currentTrackId);
-    return idx >= 0 ? idx : 0;
-  }, [tracks, currentTrackId]);
-
-  const currentTrack = tracks[currentTrackIndex] ?? builtInTracks[0];
+  const currentTrackIndex = tracks.findIndex(t => t.id === currentTrackId);
+  const queuedTrack = tracks[currentTrackIndex];
+  const currentTrack = queuedTrack ?? soundingTrackRef.current ?? tracks[0] ?? null;
+  useEffect(() => {
+    if (queuedTrack && soundingTrackRef.current?.id === queuedTrack.id) soundingTrackRef.current = queuedTrack;
+  }, [queuedTrack]);
 
   const palette = useMemo(
     () => resolvePalette(settings.theme, albumAccent),
@@ -505,15 +516,15 @@ export const App: React.FC = () => {
   );
 
   const lyricLines = useMemo(
-    () => parseLrc(currentTrack.lyricsRaw, duration || currentTrack.duration || 240),
-    [currentTrack.lyricsRaw, duration, currentTrack.duration]
+    () => (currentTrack ? parseLrc(currentTrack.lyricsRaw, duration || currentTrack.duration || 240) : []),
+    [currentTrack?.lyricsRaw, duration, currentTrack?.duration]
   );
 
   const shotPlan = useMemo(
     () =>
       buildShotPlan(
         lyricLines,
-        settings.cameraSeed + currentTrack.id.length * 13,
+        settings.cameraSeed + (currentTrack?.id.length ?? 0) * 13,
         settings.cameraTravel,
         settings.cameraTilt,
         settings.cameraMode
@@ -524,13 +535,13 @@ export const App: React.FC = () => {
       settings.cameraTravel,
       settings.cameraTilt,
       settings.cameraMode,
-      currentTrack.id,
+      currentTrack?.id,
     ]
   );
 
   useEffect(() => {
     cameraRigRef.current.reset(shotPlan);
-  }, [currentTrack.id, settings.cameraSeed, settings.cameraMode]);
+  }, [currentTrack?.id, settings.cameraSeed, settings.cameraMode]);
 
   const activeLyricIndex = useMemo(
     () => findActiveLyricIndex(lyricLines, currentTime + settings.lyricOffsetMs / 1000),
@@ -598,7 +609,7 @@ export const App: React.FC = () => {
     if (mode === 'always_card') return 'wide';
     if (mode === 'always_pill') return 'pill';
 
-    const dur = duration || currentTrack.duration || 0;
+    const dur = duration || currentTrack?.duration || 0;
     const speed = Math.max(0.4, settings.morphSpeed);
 
     if (mode === 'intro_ending' && currentTime > 0.15 && currentTime < 3.2 && dur > 12) {
@@ -623,12 +634,14 @@ export const App: React.FC = () => {
     settings.morphSpeed,
     currentTime,
     duration,
-    currentTrack.duration,
+    currentTrack?.duration,
   ]);
 
   const isSpatialPlane = settings.lyricStageLayout === 'spatial_plane';
+  const showIdleBrand = !currentTrack || (!isPlaying && currentTime < 0.08);
   const effectiveIslandStage: IslandStage = manualStage !== null ? manualStage : autoIslandStage;
-  const stageIslandStage: IslandStage = isSpatialPlane ? 'hidden' : effectiveIslandStage;
+  const stageIslandStage: IslandStage =
+    isSpatialPlane || showIdleBrand ? 'hidden' : effectiveIslandStage;
 
   // Refs synced for silky 120fps physics loop
   const shotPlanRef = useRef(shotPlan);
@@ -646,271 +659,112 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    extractAlbumAccent(currentTrack.coverUrl).then((accent) => {
+    extractAlbumAccent(currentTrack?.coverUrl).then((accent) => {
       if (!cancelled) setAlbumAccent(accent);
     });
     return () => {
       cancelled = true;
     };
-  }, [currentTrack.coverUrl]);
+  }, [currentTrack?.coverUrl]);
 
-  // Load track into audio engine
-  useEffect(() => {
-    if (currentTrack.audioSrc) {
-      audioEngine.load(currentTrack.audioSrc);
-      audioEngine.setVolume(volume);
-      audioTimeRef.current = 0;
-      setCurrentTime(0);
-      setDuration(currentTrack.duration || 0);
-      clearManualTimers();
-      setManualStage(null);
+  useEffect(() => { audioEngine.setVolume(volume); }, [volume]);
+  const crossfadeEnabled = settings.crossfadeEnabled === true;
+  const crossfade = useSyncExternalStore(audioEngine.subscribeCrossfade, audioEngine.getCrossfadeProgress);
+  useEffect(() => { audioEngine.setCrossfadeEnabled(crossfadeEnabled); }, [crossfadeEnabled]);
+
+  const cancelSelection = useCallback(() => {
+    selectionRef.current = null;
+    fmAdvanceRef.current = '';
+    audioEngine.cancelTransition();
+  }, []);
+
+  useEffect(() => () => {
+    selectionRef.current = null;
+    navigationRef.current++;
+    audioEngine.clear();
+  }, []);
+
+  const selectTrack = useCallback((
+    track: Track, intent: SelectionIntent = 'select',
+    qualityOverride?: NeteaseQuality, onHandoff?: () => void,
+  ) => {
+    const immediate = intent !== 'preload';
+    const quality = qualityOverride ?? settingsRef.current.neteaseQuality;
+    if (immediate) {
+      navigationRef.current++;
+      void audioEngine.unlock().catch(() => {});
+      if (!soundingTrackRef.current) setCurrentTrackId(track.id);
+      if (soundingTrackRef.current?.id === track.id && !qualityOverride && !audioEngine.element.ended) {
+        cancelSelection();
+        if (audioEngine.element.paused) void audioEngine.play().catch(error => showToast(String(error)));
+        return;
+      }
     }
-  }, [currentTrack.id, currentTrack.audioSrc, clearManualTimers]);
+    const previous = selectionRef.current;
+    if (previous?.id === track.id && previous.quality === quality && !previous.failed) {
+      if (immediate) {
+        previous.intent = intent;
+        if (onHandoff) previous.onHandoff = onHandoff;
+        audioEngine.startPrepared();
+      }
+      return;
+    }
+    cancelSelection();
+    const request: TrackSelection = { id: track.id, quality, intent, failed: false, onHandoff };
+    selectionRef.current = request;
+    const failed = (message: string) => {
+      if (selectionRef.current !== request) return;
+      request.failed = true;
+      if (request.intent !== 'preload' || audioEngine.element.ended) showToast(message);
+    };
 
-  useEffect(() => {
-    audioEngine.setVolume(volume);
-  }, [volume]);
+    // Lyrics may arrive after the stream. Keep a manually attached lyric if the two race.
+    let verbatim = false;
+    void resolveTrackLyrics(track).then(lyrics => {
+      if (!lyrics?.lrc.trim()) return;
+      verbatim = !!lyrics.hasVerbatim;
+      setTracks(list => list.map(t => t.id === track.id && !t.lyricsRaw
+        ? { ...t, lyricsRaw: lyrics.lrc, translatedLyricsRaw: lyrics.translatedLrc ?? undefined } : t));
+    }).catch(() => {});
 
-  // Resolve real lossless/exhigh audio stream + YRC verbatim lyrics for any NetEase track!
-  const resolveAndPlayNetease = useCallback(
-    async (track: Track, qualityOverride?: NeteaseQuality) => {
-      if (!track.neteaseId) return;
-      const qual = qualityOverride ?? settingsRef.current.neteaseQuality;
-      try {
-        const [streamRes, lyricRes] = await Promise.all([
-          neteaseGetSongUrl(track.neteaseId, qual),
-          track.lyricsRaw
-            ? Promise.resolve(null)
-            : neteaseGetLyrics(track.neteaseId).catch(() => null),
-        ]);
-
-        const qualLabel = formatQualityLabel(streamRes.level, streamRes.format, streamRes.bitrate);
-
-        if (lyricRes && lyricRes.lrc.trim()) {
-          setTracks((prev) =>
-            prev.map((t) =>
-              t.id === track.id
-                ? {
-                    ...t,
-                    lyricsRaw: lyricRes.lrc,
-                    translatedLyricsRaw: lyricRes.translatedLrc ?? undefined,
-                  }
-                : t
-            )
-          );
+    void resolveTrackSource(track, quality).then(source => {
+      if (selectionRef.current !== request) return;
+      audioEngine.prepare(source.url, request.intent !== 'preload', () => {
+        if (selectionRef.current !== request) return;
+        selectionRef.current = null;
+        fmRefillRef.current = '';
+        request.onHandoff?.();
+        const media = audioEngine.element;
+        const length = Number.isFinite(media.duration) ? media.duration : track.duration;
+        const info = { audioSrc: source.url, duration: length, qualityLabel: source.label };
+        soundingTrackRef.current = { ...track, ...info };
+        setTracks(list => list.map(t => t.id === track.id ? { ...t, ...info } : t));
+        setCurrentTrackId(track.id);
+        audioTimeRef.current = media.currentTime;
+        setCurrentTime(media.currentTime);
+        setDuration(length);
+        setIsPlaying(!media.paused);
+        clearManualTimers();
+        setManualStage(null);
+        if (source.label) {
+          const lyricFormat = track.neteaseId ? 'YRC' : track.kugouHash ? 'KRC' : 'QRC';
+          showToast(`${source.trial ? '试听片段 · ' : ''}${track.title} · ${source.label}${verbatim ? ' · ' + lyricFormat + ' 逐字' : ''}`);
         }
-
-        if (streamRes.url) {
-          setTracks((prev) =>
-            prev.map((t) =>
-              t.id === track.id
-                ? { ...t, audioSrc: streamRes.url!, qualityLabel: qualLabel }
-                : t
-            )
-          );
-          setCurrentTrackId(track.id);
-          audioEngine.load(streamRes.url);
-          audioTimeRef.current = 0;
-          setCurrentTime(0);
-          audioEngine.play().catch(() => {});
-
-          if (streamRes.isTrial) {
-            showToast(`试听片段 · ${track.title}（${qualLabel}）`);
-          } else {
-            showToast(
-              `${track.title} · ${qualLabel}${lyricRes?.hasVerbatim ? ' · YRC 逐字' : ''}`
-            );
-          }
-        } else {
-          showToast(streamRes.message || `《${track.title}》暂无播放版权`);
-        }
-      } catch (err) {
-        showToast(String(err));
-      }
-    },
-    [showToast]
-  );
-
-  // Resolve real stream URL + KRC verbatim lyrics for any KuGou track!
-  const resolveAndPlayKugou = useCallback(
-    async (track: Track, qualityOverride?: NeteaseQuality) => {
-      if (!track.kugouHash) return;
-      const qual = qualityOverride ?? settingsRef.current.neteaseQuality;
-      try {
-        const [streamRes, lyricRes] = await Promise.all([
-          kugouGetSongUrl(
-            {
-              hash: track.kugouHash,
-              hqHash: track.kugouHqHash,
-              sqHash: track.kugouSqHash,
-              resHash: track.kugouResHash,
-              albumId: track.kugouAlbumId,
-              albumAudioId: track.kugouAlbumAudioId,
-            },
-            qual
-          ),
-          track.lyricsRaw
-            ? Promise.resolve(null)
-            : kugouGetLyrics(
-                track.kugouHash,
-                `${track.artist} - ${track.title}`,
-                (track.duration || 240) * 1000,
-                track.kugouAlbumAudioId
-              ).catch(() => null),
-        ]);
-
-        const qualLabel = streamRes.quality || (streamRes.format ? streamRes.format.toUpperCase() : '标准');
-
-        if (lyricRes && lyricRes.lrc.trim()) {
-          setTracks((prev) =>
-            prev.map((t) =>
-              t.id === track.id
-                ? {
-                    ...t,
-                    lyricsRaw: lyricRes.lrc,
-                    translatedLyricsRaw: lyricRes.translatedLrc ?? undefined,
-                  }
-                : t
-            )
-          );
-        }
-
-        if (streamRes.url) {
-          setTracks((prev) =>
-            prev.map((t) =>
-              t.id === track.id
-                ? { ...t, audioSrc: streamRes.url!, qualityLabel: qualLabel }
-                : t
-            )
-          );
-          setCurrentTrackId(track.id);
-          audioEngine.load(streamRes.url);
-          audioTimeRef.current = 0;
-          setCurrentTime(0);
-          audioEngine.play().catch(() => {});
-
-          if (streamRes.isTrial) {
-            showToast(`酷狗试听片段 · ${track.title}${lyricRes?.hasVerbatim ? ' · KRC 逐字' : ''}`);
-          } else {
-            showToast(
-              `${track.title} · ${qualLabel}${lyricRes?.hasVerbatim ? ' · KRC 逐字' : ''}`
-            );
-          }
-        } else {
-          showToast(streamRes.message || `《${track.title}》暂无酷狗播放权限`);
-        }
-      } catch (err) {
-        showToast(String(err));
-      }
-    },
-    [showToast]
-  );
-
-  // Resolve real stream URL + QRC verbatim lyrics for any QQ Music track!
-  const resolveAndPlayQq = useCallback(
-    async (track: Track, qualityOverride?: NeteaseQuality) => {
-      if (!track.qqMid) return;
-      const qual = qualityOverride ?? settingsRef.current.neteaseQuality;
-      try {
-        const [streamRes, lyricRes] = await Promise.all([
-          qqmusicGetSongUrl(
-            {
-              mid: track.qqMid,
-              mediaMid: track.qqMediaMid,
-              vs0: track.qqVs0,
-            },
-            qual
-          ),
-          track.lyricsRaw
-            ? Promise.resolve(null)
-            : qqmusicGetLyrics(track.qqMid, track.qqSongId).catch(() => null),
-        ]);
-
-        const qualLabel = streamRes.quality || (streamRes.format ? streamRes.format.toUpperCase() : '标准');
-
-        if (lyricRes && lyricRes.lrc.trim()) {
-          setTracks((prev) =>
-            prev.map((t) =>
-              t.id === track.id
-                ? {
-                    ...t,
-                    lyricsRaw: lyricRes.lrc,
-                    translatedLyricsRaw: lyricRes.translatedLrc ?? undefined,
-                  }
-                : t
-            )
-          );
-        }
-
-        if (streamRes.url) {
-          setTracks((prev) =>
-            prev.map((t) =>
-              t.id === track.id
-                ? { ...t, audioSrc: streamRes.url!, qualityLabel: qualLabel }
-                : t
-            )
-          );
-          setCurrentTrackId(track.id);
-          audioEngine.load(streamRes.url);
-          audioTimeRef.current = 0;
-          setCurrentTime(0);
-          audioEngine.play().catch(() => {});
-
-          if (streamRes.isTrial) {
-            showToast(`QQ 试听片段 · ${track.title}${lyricRes?.hasVerbatim ? ' · QRC 逐字' : ''}`);
-          } else {
-            showToast(
-              `${track.title} · ${qualLabel}${lyricRes?.hasVerbatim ? ' · QRC 逐字' : ''}`
-            );
-          }
-        } else {
-          showToast(streamRes.message || `《${track.title}》暂无 QQ 音乐播放权限`);
-        }
-      } catch (err) {
-        showToast(String(err));
-      }
-    },
-    [showToast]
-  );
-
-  const selectTrack = useCallback(
-    (track: Track, autoPlay = true) => {
-      setCurrentTrackId(track.id);
-      clearManualTimers();
-      setManualStage(null);
-
-      if (track.neteaseId) {
-        // Always refresh signed NetEase CDN URL on track selection so links never expire!
-        resolveAndPlayNetease(track);
-        return;
-      }
-
-      if (track.kugouHash) {
-        resolveAndPlayKugou(track);
-        return;
-      }
-
-      if (track.qqMid) {
-        resolveAndPlayQq(track);
-        return;
-      }
-
-      if (autoPlay && track.audioSrc) {
-        window.setTimeout(() => {
-          audioEngine.play().catch(() => {});
-        }, 50);
-      }
-    },
-    [clearManualTimers, resolveAndPlayNetease, resolveAndPlayKugou, resolveAndPlayQq]
-  );
+      }, failed, soundingTrackRef.current?.id === track.id ? 0 : undefined);
+    }).catch((error: Error) => failed(error.message));
+  }, [cancelSelection, clearManualTimers, showToast]);
 
   // Infinite Personal FM (私人漫游) batch loader
   const fetchMoreFmBatch = useCallback(
     async (mode: FmModeKey, replaceAndPlay: boolean) => {
-      if (fmFetchingRef.current) return;
-      fmFetchingRef.current = true;
+      const revision = replaceAndPlay ? ++stationRevisionRef.current : stationRevisionRef.current;
+      if (fmFetchingRef.current === revision) return;
+      const navigation = replaceAndPlay ? ++navigationRef.current : navigationRef.current;
+      if (replaceAndPlay) cancelSelection();
+      fmFetchingRef.current = revision;
       try {
         const batch = await neteaseGetPersonalFm(mode);
+        if (stationRevisionRef.current !== revision || (replaceAndPlay && navigation !== navigationRef.current)) return;
         if (batch.length === 0) {
           showToast('私人漫游暂未返回新曲目，请检查登录状态');
           return;
@@ -921,8 +775,7 @@ export const App: React.FC = () => {
           setFmMode(mode);
           setFmQueue(batch);
           setTracks(mapped);
-          setCurrentTrackId(mapped[0].id);
-          await resolveAndPlayNetease(mapped[0]);
+          selectTrack(mapped[0]);
           showToast(`私人漫游 · ${FM_MODE_LABELS[mode]}模式`);
         } else {
           setFmQueue((prev) => {
@@ -937,10 +790,10 @@ export const App: React.FC = () => {
       } catch (err) {
         showToast(String(err));
       } finally {
-        fmFetchingRef.current = false;
+        if (fmFetchingRef.current === revision) fmFetchingRef.current = null;
       }
     },
-    [resolveAndPlayNetease, showToast]
+    [selectTrack, cancelSelection, showToast]
   );
 
   const handleStartPersonalFm = useCallback(
@@ -955,10 +808,14 @@ export const App: React.FC = () => {
   // Infinite KuGou Personal FM (猜你喜欢) batch loader
   const fetchMoreKugouFmBatch = useCallback(
     async (replaceAndPlay: boolean) => {
-      if (kugouFmFetchingRef.current) return;
-      kugouFmFetchingRef.current = true;
+      const revision = replaceAndPlay ? ++stationRevisionRef.current : stationRevisionRef.current;
+      if (kugouFmFetchingRef.current === revision) return;
+      const navigation = replaceAndPlay ? ++navigationRef.current : navigationRef.current;
+      if (replaceAndPlay) cancelSelection();
+      kugouFmFetchingRef.current = revision;
       try {
         const batch = await kugouGetPersonalFm();
+        if (stationRevisionRef.current !== revision || (replaceAndPlay && navigation !== navigationRef.current)) return;
         if (batch.length === 0) {
           showToast('酷狗私人 FM 暂未返回新曲目，请检查登录状态');
           return;
@@ -970,8 +827,7 @@ export const App: React.FC = () => {
           setKugouFmActive(true);
           setKugouFmQueue(batch);
           setTracks(mapped);
-          setCurrentTrackId(mapped[0].id);
-          await resolveAndPlayKugou(mapped[0]);
+          selectTrack(mapped[0]);
           showToast('酷狗私人 FM · 猜你喜欢漫游');
         } else {
           setKugouFmQueue((prev) => {
@@ -986,10 +842,10 @@ export const App: React.FC = () => {
       } catch (err) {
         showToast(String(err));
       } finally {
-        kugouFmFetchingRef.current = false;
+        if (kugouFmFetchingRef.current === revision) kugouFmFetchingRef.current = null;
       }
     },
-    [resolveAndPlayKugou, showToast]
+    [selectTrack, cancelSelection, showToast]
   );
 
   const handleStartKugouFm = useCallback(() => {
@@ -999,10 +855,14 @@ export const App: React.FC = () => {
   // Infinite QQ Music Guess-You-Like FM batch loader
   const fetchMoreQqFmBatch = useCallback(
     async (replaceAndPlay: boolean) => {
-      if (qqFmFetchingRef.current) return;
-      qqFmFetchingRef.current = true;
+      const revision = replaceAndPlay ? ++stationRevisionRef.current : stationRevisionRef.current;
+      if (qqFmFetchingRef.current === revision) return;
+      const navigation = replaceAndPlay ? ++navigationRef.current : navigationRef.current;
+      if (replaceAndPlay) cancelSelection();
+      qqFmFetchingRef.current = revision;
       try {
         const batch = await qqmusicGetPersonalFm();
+        if (stationRevisionRef.current !== revision || (replaceAndPlay && navigation !== navigationRef.current)) return;
         if (batch.length === 0) {
           showToast('QQ 音乐猜你喜欢暂未返回新曲目');
           return;
@@ -1014,8 +874,7 @@ export const App: React.FC = () => {
           setQqFmActive(true);
           setQqFmQueue(batch);
           setTracks(mapped);
-          setCurrentTrackId(mapped[0].id);
-          await resolveAndPlayQq(mapped[0]);
+          selectTrack(mapped[0]);
           showToast('QQ 音乐猜你喜欢 · 私人漫游');
         } else {
           setQqFmQueue((prev) => {
@@ -1030,10 +889,10 @@ export const App: React.FC = () => {
       } catch (err) {
         showToast(String(err));
       } finally {
-        qqFmFetchingRef.current = false;
+        if (qqFmFetchingRef.current === revision) qqFmFetchingRef.current = null;
       }
     },
-    [resolveAndPlayQq, showToast]
+    [selectTrack, cancelSelection, showToast]
   );
 
   const handleStartQqFm = useCallback(() => {
@@ -1042,11 +901,12 @@ export const App: React.FC = () => {
 
   const handleChangePlayMode = useCallback(
     (mode: PlayMode) => {
+      cancelSelection();
       updateSettings({ playMode: mode });
       shuffleBagRef.current = [];
       showToast(`播放模式：${PLAY_MODE_LABELS[mode]}`);
     },
-    [updateSettings, showToast]
+    [cancelSelection, updateSettings, showToast]
   );
 
   const handleCyclePlayMode = useCallback(() => {
@@ -1056,82 +916,95 @@ export const App: React.FC = () => {
     handleChangePlayMode(next);
   }, [settings.playMode, handleChangePlayMode]);
 
-  const playNext = useCallback(() => {
-    if (fmActive) {
-      const nextIdx = currentTrackIndex + 1;
-      if (nextIdx >= tracks.length - 1) {
-        fetchMoreFmBatch(fmMode, false);
-      }
-      if (nextIdx < tracks.length) {
-        selectTrack(tracks[nextIdx], true);
-      } else {
-        fetchMoreFmBatch(fmMode, true);
-      }
+  const inFm = fmActive || kugouFmActive || qqFmActive;
+  const advanceQueue = useCallback((reason: 'preload' | 'ended' | 'manual') => {
+    if (!tracks.length) return;
+    const pending = selectionRef.current;
+    if (reason === 'preload' && (pending || audioEngine.mixing)) return;
+    if (reason === 'ended' && pending && !pending.failed) {
+      // A slow URL resolution or an already buffered successor owns this handoff.
+      if (pending.intent === 'preload') pending.intent = 'next';
+      audioEngine.startPrepared();
       return;
     }
-
-    if (kugouFmActive) {
-      const nextIdx = currentTrackIndex + 1;
-      if (nextIdx >= tracks.length - 1) {
-        fetchMoreKugouFmBatch(false);
+    const foreground = soundingTrackRef.current?.id ?? currentTrack?.id ?? '';
+    const fromId = reason === 'manual' && pending && pending.intent !== 'preload' ? pending.id : foreground;
+    const index = tracks.findIndex(track => track.id === fromId);
+    let next: Track | undefined;
+    let onHandoff: (() => void) | undefined;
+    if (inFm) {
+      next = tracks[index + 1];
+      if (index + 1 >= tracks.length - 1 && (fmRefillRef.current !== fromId || (!next && reason === 'manual'))) {
+        fmRefillRef.current = fromId;
+        if (fmActive) void fetchMoreFmBatch(fmMode, false);
+        else if (kugouFmActive) void fetchMoreKugouFmBatch(false);
+        else void fetchMoreQqFmBatch(false);
       }
-      if (nextIdx < tracks.length) {
-        selectTrack(tracks[nextIdx], true);
-      } else {
-        fetchMoreKugouFmBatch(true);
+      if (!next) {
+        if (reason !== 'preload') fmAdvanceRef.current = fromId;
+        return;
+      }
+    } else if (tracks.length === 1 || (reason !== 'manual' && settings.playMode === 'single_loop')) {
+      if (reason !== 'preload') {
+        cancelSelection();
+        if (!soundingTrackRef.current) selectTrack(tracks[0]);
+        else {
+          audioEngine.seek(0);
+          void audioEngine.play().catch(error => showToast(String(error)));
+          audioTimeRef.current = 0;
+          setCurrentTime(0);
+        }
       }
       return;
-    }
-
-    if (qqFmActive) {
-      const nextIdx = currentTrackIndex + 1;
-      if (nextIdx >= tracks.length - 1) {
-        fetchMoreQqFmBatch(false);
-      }
-      if (nextIdx < tracks.length) {
-        selectTrack(tracks[nextIdx], true);
-      } else {
-        fetchMoreQqFmBatch(true);
-      }
-      return;
-    }
-
-    if (tracks.length <= 1) {
-      audioEngine.seek(0);
-      audioTimeRef.current = 0;
-      setCurrentTime(0);
-      audioEngine.play().catch(() => {});
-      return;
-    }
-
-    if (settings.playMode === 'shuffle') {
-      // Anti-repeat Fisher-Yates shuffle bag + history stack
-      const curId = tracks[currentTrackIndex]?.id;
-      if (curId) {
-        shuffleHistoryRef.current.push(curId);
-        if (shuffleHistoryRef.current.length > 64) shuffleHistoryRef.current.shift();
-      }
-      const validIds = new Set(tracks.map((t) => t.id));
-      let bag = shuffleBagRef.current.filter((id) => validIds.has(id) && id !== curId);
-      if (bag.length === 0) {
-        bag = tracks.map((t) => t.id).filter((id) => id !== curId);
+    } else if (settings.playMode === 'shuffle') {
+      const ids = new Set(tracks.map(t => t.id));
+      let bag = shuffleBagRef.current.filter(id => ids.has(id) && id !== fromId);
+      if (!bag.length) {
+        bag = tracks.map(t => t.id).filter(id => id !== fromId);
         for (let i = bag.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
           [bag[i], bag[j]] = [bag[j], bag[i]];
         }
       }
-      const nextId = bag.shift();
       shuffleBagRef.current = bag;
-      const picked = tracks.find((t) => t.id === nextId) ?? tracks[(currentTrackIndex + 1) % tracks.length];
-      selectTrack(picked, true);
-      return;
+      const chosen = bag[0];
+      next = tracks.find(t => t.id === chosen);
+      onHandoff = () => {
+        shuffleBagRef.current = shuffleBagRef.current.filter(id => id !== chosen);
+        if (foreground) shuffleHistoryRef.current = [...shuffleHistoryRef.current.slice(-63), foreground];
+      };
+    } else {
+      next = tracks[(index + 1) % tracks.length];
     }
+    if (next) selectTrack(next, reason === 'preload' ? 'preload' : 'next', undefined, onHandoff);
+  }, [tracks, currentTrack?.id, settings.playMode, inFm, fmActive, kugouFmActive, fmMode,
+      fetchMoreFmBatch, fetchMoreKugouFmBatch, fetchMoreQqFmBatch, selectTrack, cancelSelection, showToast]);
 
-    const next = tracks[(currentTrackIndex + 1) % tracks.length];
-    selectTrack(next, true);
-  }, [fmActive, fmMode, kugouFmActive, qqFmActive, tracks, currentTrackIndex, settings.playMode, fetchMoreFmBatch, fetchMoreKugouFmBatch, fetchMoreQqFmBatch, selectTrack]);
+  const playNext = useCallback(() => advanceQueue('manual'), [advanceQueue]);
+
+  useEffect(() => {
+    const checkUpcoming = () => {
+      const media = audioEngine.element;
+      const foreground = soundingTrackRef.current;
+      if (!foreground || media.seeking || !tracks.length) return;
+      if (fmAdvanceRef.current && inFm && tracks.some((t, i) =>
+        t.id === fmAdvanceRef.current && i + 1 < tracks.length)) {
+        advanceQueue('manual');
+      } else if (media.ended && !selectionRef.current && inFm && tracks[currentTrackIndex + 1]) {
+        advanceQueue('ended');
+      } else if (!media.paused && Number.isFinite(media.duration) &&
+          media.duration - media.currentTime <= PRELOAD_SECONDS) {
+        advanceQueue('preload');
+      }
+    };
+    // Media events continue when the window is minimized and rendering has stopped.
+    audioEngine.addEventListener('timeupdate', checkUpcoming);
+    checkUpcoming();
+    return () => audioEngine.removeEventListener('timeupdate', checkUpcoming);
+  }, [advanceQueue, tracks, inFm, currentTrackIndex]);
 
   const playPrev = useCallback(() => {
+    cancelSelection();
     if (audioTimeRef.current > 3) {
       audioEngine.seek(0);
       audioTimeRef.current = 0;
@@ -1146,13 +1019,13 @@ export const App: React.FC = () => {
       const prevId = shuffleHistoryRef.current.pop();
       const found = tracks.find((t) => t.id === prevId);
       if (found) {
-        selectTrack(found, true);
+        selectTrack(found);
         return;
       }
     }
-    const prev = tracks[(currentTrackIndex - 1 + tracks.length) % tracks.length];
-    selectTrack(prev, true);
-  }, [tracks, currentTrackIndex, settings.playMode, selectTrack]);
+    const prev = tracks[(Math.max(0, currentTrackIndex) - 1 + tracks.length) % tracks.length];
+    selectTrack(prev);
+  }, [tracks, currentTrackIndex, settings.playMode, selectTrack, cancelSelection]);
 
   const handleTrashFmSong = useCallback(
     async (songId: string) => {
@@ -1162,11 +1035,11 @@ export const App: React.FC = () => {
       } catch {
         // Skip forward anyway
       }
-      if (currentTrack.neteaseId === songId) {
+      if (currentTrack?.neteaseId === songId) {
         playNext();
       }
     },
-    [currentTrack.neteaseId, playNext, showToast]
+    [currentTrack?.neteaseId, playNext, showToast]
   );
 
   const handleToggleLikeSong = useCallback(
@@ -1232,36 +1105,19 @@ export const App: React.FC = () => {
 
   // Unified 120fps Audio Clock + True 3D Steadicam Physics Loop (throttles React state to ~10Hz!)
   useEffect(() => {
-    const el = audioEngine.element;
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onLoadedMeta = () => {
-      if (Number.isFinite(el.duration) && el.duration > 0) {
-        setDuration(el.duration);
-        setTracks((prev) =>
-          prev.map((t) =>
-            t.id === currentTrack.id && (!t.duration || Math.abs(t.duration - el.duration) > 2)
-              ? { ...t, duration: el.duration }
-              : t
-          )
-        );
-      }
+    const syncPlaying = () => setIsPlaying(!audioEngine.element.paused && !audioEngine.element.ended);
+    const syncDuration = () => {
+      const length = audioEngine.element.duration;
+      const track = soundingTrackRef.current;
+      if (!track || !Number.isFinite(length) || length <= 0 || track.duration === length) return;
+      setDuration(length);
+      setTracks(list => list.map(t => t.id === track.id ? { ...t, duration: length } : t));
     };
-    const onEnded = () => {
-      if (settingsRef.current.playMode === 'single_loop' && !fmActive && !kugouFmActive && !qqFmActive) {
-        audioEngine.seek(0);
-        audioTimeRef.current = 0;
-        setCurrentTime(0);
-        audioEngine.play().catch(() => {});
-      } else {
-        playNext();
-      }
-    };
-
-    el.addEventListener('play', onPlay);
-    el.addEventListener('pause', onPause);
-    el.addEventListener('loadedmetadata', onLoadedMeta);
-    el.addEventListener('ended', onEnded);
+    audioEngine.addEventListener('durationchange', syncDuration);
+    const onEnded = () => advanceQueue('ended');
+    audioEngine.addEventListener('play', syncPlaying);
+    audioEngine.addEventListener('pause', syncPlaying);
+    audioEngine.addEventListener('ended', onEnded);
 
     let rafId = 0;
     const startMs = performance.now();
@@ -1278,6 +1134,7 @@ export const App: React.FC = () => {
       const dt = Math.min(0.05, (now - lastNow) / 1000);
       lastNow = now;
 
+      const el = audioEngine.element;
       const tAudio = el.currentTime;
       audioTimeRef.current = tAudio;
 
@@ -1399,58 +1256,42 @@ export const App: React.FC = () => {
 
     return () => {
       cancelAnimationFrame(rafId);
-      el.removeEventListener('play', onPlay);
-      el.removeEventListener('pause', onPause);
-      el.removeEventListener('loadedmetadata', onLoadedMeta);
-      el.removeEventListener('ended', onEnded);
+      audioEngine.removeEventListener('durationchange', syncDuration);
+      audioEngine.removeEventListener('play', syncPlaying);
+      audioEngine.removeEventListener('pause', syncPlaying);
+      audioEngine.removeEventListener('ended', onEnded);
     };
-  }, [fmActive, kugouFmActive, qqFmActive, playNext, currentTrack.id]);
-
-  const pokeUi = useCallback(() => {
-    setUiActive(true);
-    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-    idleTimerRef.current = window.setTimeout(() => {
-      setUiActive(false);
-    }, 3200);
-  }, []);
-
-  useEffect(() => {
-    pokeUi();
-    return () => {
-      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-    };
-  }, [pokeUi]);
+  }, [advanceQueue]);
 
   const togglePlay = useCallback(() => {
-    if (!currentTrack.audioSrc && currentTrack.neteaseId) {
-      resolveAndPlayNetease(currentTrack);
+    navigationRef.current++;
+    if (!currentTrack) {
+      setPlaylistOpen(true);
+      showToast('播放列表为空 · 请先点播在线曲目或导入本地音频');
       return;
     }
-    if (!currentTrack.audioSrc && currentTrack.kugouHash) {
-      resolveAndPlayKugou(currentTrack);
-      return;
-    }
-    if (!currentTrack.audioSrc && currentTrack.qqMid) {
-      resolveAndPlayQq(currentTrack);
-      return;
-    }
-    if (audioEngine.element.paused) {
-      audioEngine.play().catch(() => {});
+    const pending = selectionRef.current;
+    if (pending && pending.intent !== 'preload' && !pending.failed && !soundingTrackRef.current) {
+      cancelSelection();
+    } else if (!soundingTrackRef.current || (pending?.failed && audioEngine.element.ended)) {
+      selectTrack(currentTrack);
+    } else if (audioEngine.element.paused) {
+      void audioEngine.play().catch(error => showToast(String(error)));
     } else {
+      cancelSelection();
       audioEngine.pause();
     }
-  }, [currentTrack, resolveAndPlayNetease, resolveAndPlayKugou, resolveAndPlayQq]);
+  }, [currentTrack, selectTrack, cancelSelection, showToast]);
 
-  const handleSeek = useCallback(
-    (t: number) => {
-      audioEngine.seek(t);
-      audioTimeRef.current = t;
-      setCurrentTime(t);
-      clearManualTimers();
-      setManualStage(null);
-    },
-    [clearManualTimers]
-  );
+  const handleSeek = useCallback((t: number) => {
+    navigationRef.current++;
+    cancelSelection();
+    audioEngine.seek(t);
+    audioTimeRef.current = audioEngine.element.currentTime;
+    setCurrentTime(audioTimeRef.current);
+    clearManualTimers();
+    setManualStage(null);
+  }, [cancelSelection, clearManualTimers]);
 
   const handleToggleIslandButton = useCallback(() => {
     if (effectiveIslandStage === 'hidden') {
@@ -1463,6 +1304,8 @@ export const App: React.FC = () => {
   const appendTracks = useCallback(
     (incoming: Track[], autoPlayFirst = true) => {
       if (incoming.length === 0) return;
+      stationRevisionRef.current++;
+      if (selectionRef.current?.intent === 'preload') cancelSelection();
       setFmActive(false);
       setKugouFmActive(false);
       setQqFmActive(false);
@@ -1472,11 +1315,11 @@ export const App: React.FC = () => {
         return [...prev, ...fresh];
       });
       if (autoPlayFirst) {
-        selectTrack(incoming[0], true);
+        selectTrack(incoming[0]);
       }
       showToast(`已加入 ${incoming.length} 首曲目`);
     },
-    [selectTrack, showToast]
+    [selectTrack, cancelSelection, showToast]
   );
 
   const handlePlayNeteaseTrack = useCallback(
@@ -1484,22 +1327,23 @@ export const App: React.FC = () => {
       const isFmContext = contextList === fmQueue && fmQueue.length > 0;
       setKugouFmActive(false);
       setQqFmActive(false);
-      if (!isFmContext) setFmActive(false);
+      if (!isFmContext) {
+        stationRevisionRef.current++;
+        setFmActive(false);
+      }
 
       if (contextList && contextList.length > 0) {
         const mapped = contextList.map(neteaseItemToTrack);
         setTracks(mapped);
         const target = mapped.find((t) => t.neteaseId === item.id) ?? neteaseItemToTrack(item);
-        setCurrentTrackId(target.id);
-        await resolveAndPlayNetease(target);
+        selectTrack(target);
       } else {
         const tr = neteaseItemToTrack(item);
         setTracks((prev) => (prev.some((t) => t.id === tr.id) ? prev : [...prev, tr]));
-        setCurrentTrackId(tr.id);
-        await resolveAndPlayNetease(tr);
+        selectTrack(tr);
       }
     },
-    [fmQueue, resolveAndPlayNetease]
+    [fmQueue, selectTrack]
   );
 
   const handlePlayKugouTrack = useCallback(
@@ -1507,7 +1351,10 @@ export const App: React.FC = () => {
       const isKgFmContext = contextList === kugouFmQueue && kugouFmQueue.length > 0;
       setFmActive(false);
       setQqFmActive(false);
-      if (!isKgFmContext) setKugouFmActive(false);
+      if (!isKgFmContext) {
+        stationRevisionRef.current++;
+        setKugouFmActive(false);
+      }
 
       if (contextList && contextList.length > 0) {
         const mapped = contextList.map(kugouItemToTrack);
@@ -1515,16 +1362,14 @@ export const App: React.FC = () => {
         const target =
           mapped.find((t) => t.kugouHash?.toLowerCase() === item.hash.toLowerCase()) ??
           kugouItemToTrack(item);
-        setCurrentTrackId(target.id);
-        await resolveAndPlayKugou(target);
+        selectTrack(target);
       } else {
         const tr = kugouItemToTrack(item);
         setTracks((prev) => (prev.some((t) => t.id === tr.id) ? prev : [...prev, tr]));
-        setCurrentTrackId(tr.id);
-        await resolveAndPlayKugou(tr);
+        selectTrack(tr);
       }
     },
-    [kugouFmQueue, resolveAndPlayKugou]
+    [kugouFmQueue, selectTrack]
   );
 
   const handlePlayQqTrack = useCallback(
@@ -1532,22 +1377,23 @@ export const App: React.FC = () => {
       const isQqFmContext = contextList === qqFmQueue && qqFmQueue.length > 0;
       setFmActive(false);
       setKugouFmActive(false);
-      if (!isQqFmContext) setQqFmActive(false);
+      if (!isQqFmContext) {
+        stationRevisionRef.current++;
+        setQqFmActive(false);
+      }
 
       if (contextList && contextList.length > 0) {
         const mapped = contextList.map(qqItemToTrack);
         setTracks(mapped);
         const target = mapped.find((t) => t.qqMid === item.mid) ?? qqItemToTrack(item);
-        setCurrentTrackId(target.id);
-        await resolveAndPlayQq(target);
+        selectTrack(target);
       } else {
         const tr = qqItemToTrack(item);
         setTracks((prev) => (prev.some((t) => t.id === tr.id) ? prev : [...prev, tr]));
-        setCurrentTrackId(tr.id);
-        await resolveAndPlayQq(tr);
+        selectTrack(tr);
       }
     },
-    [qqFmQueue, resolveAndPlayQq]
+    [qqFmQueue, selectTrack]
   );
 
   const handleQueueQqTracks = useCallback(
@@ -1559,6 +1405,10 @@ export const App: React.FC = () => {
 
   const handleApplyQqLyricsOnly = useCallback(
     async (item: QqMusicTrackItem) => {
+      if (!currentTrack) {
+        showToast('当前没有正在播放的曲目');
+        return;
+      }
       try {
         const res = await qqmusicGetLyrics(item.mid, item.id);
         if (!res.lrc.trim()) {
@@ -1582,7 +1432,7 @@ export const App: React.FC = () => {
         showToast(String(err));
       }
     },
-    [currentTrack.id, showToast]
+    [currentTrack?.id, showToast]
   );
 
   const handleQueueKugouTracks = useCallback(
@@ -1594,6 +1444,10 @@ export const App: React.FC = () => {
 
   const handleApplyKugouLyricsOnly = useCallback(
     async (item: KugouTrackItem) => {
+      if (!currentTrack) {
+        showToast('当前没有正在播放的曲目');
+        return;
+      }
       try {
         const res = await kugouGetLyrics(
           item.hash,
@@ -1622,7 +1476,7 @@ export const App: React.FC = () => {
         showToast(String(err));
       }
     },
-    [currentTrack.id, showToast]
+    [currentTrack?.id, showToast]
   );
 
   const handleQueueNeteaseTracks = useCallback(
@@ -1634,6 +1488,10 @@ export const App: React.FC = () => {
 
   const handleApplyNeteaseLyricsOnly = useCallback(
     async (item: NeteaseTrackItem) => {
+      if (!currentTrack) {
+        showToast('当前没有正在播放的曲目');
+        return;
+      }
       try {
         const res = await neteaseGetLyrics(item.id);
         if (!res.lrc.trim()) {
@@ -1652,10 +1510,14 @@ export const App: React.FC = () => {
         showToast(String(err));
       }
     },
-    [currentTrack.id, showToast]
+    [currentTrack?.id, showToast]
   );
 
   const handleAutoMatchLyrics = useCallback(async () => {
+    if (!currentTrack) {
+      showToast('当前没有正在播放的曲目');
+      return;
+    }
     showToast(`正在从网易云为《${currentTrack.title}》匹配歌词...`);
     try {
       const matched = await neteaseMatchLyrics(currentTrack.title, currentTrack.artist);
@@ -1674,7 +1536,7 @@ export const App: React.FC = () => {
     } catch (err) {
       showToast(String(err));
     }
-  }, [currentTrack.id, currentTrack.title, currentTrack.artist, showToast]);
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, showToast]);
 
   const handleChangeQuality = useCallback(
     (q: NeteaseQuality) => {
@@ -1686,15 +1548,13 @@ export const App: React.FC = () => {
         hires: 'Hi-Res',
       };
       showToast(`在线音质已设为：${labels[q]}`);
-      if (currentTrack.neteaseId) {
-        resolveAndPlayNetease(currentTrack, q);
-      } else if (currentTrack.kugouHash) {
-        resolveAndPlayKugou(currentTrack, q);
-      } else if (currentTrack.qqMid) {
-        resolveAndPlayQq(currentTrack, q);
+      if (currentTrack && (currentTrack.neteaseId || currentTrack.kugouHash || currentTrack.qqMid)) {
+        selectTrack(currentTrack, 'select', q);
+      } else {
+        cancelSelection();
       }
     },
-    [updateSettings, currentTrack, resolveAndPlayNetease, resolveAndPlayKugou, resolveAndPlayQq, showToast]
+    [updateSettings, currentTrack, selectTrack, cancelSelection, showToast]
   );
 
   const handleImportFiles = useCallback(async () => {
@@ -1716,6 +1576,10 @@ export const App: React.FC = () => {
   }, [isTauri, appendTracks]);
 
   const handleAttachLyrics = useCallback(async () => {
+    if (!currentTrack) {
+      showToast('请先添加曲目再加载歌词');
+      return;
+    }
     if (isTauri) {
       const res = await pickLyricsFileNative();
       if (res) {
@@ -1729,9 +1593,13 @@ export const App: React.FC = () => {
     } else {
       lrcInputRef.current?.click();
     }
-  }, [isTauri, currentTrack.id, showToast]);
+  }, [isTauri, currentTrack?.id, showToast]);
 
   const handleAttachCover = useCallback(async () => {
+    if (!currentTrack) {
+      showToast('请先添加曲目再替换封面');
+      return;
+    }
     if (isTauri) {
       const dataUrl = await pickCoverFileNative();
       if (dataUrl) {
@@ -1743,21 +1611,22 @@ export const App: React.FC = () => {
     } else {
       coverInputRef.current?.click();
     }
-  }, [isTauri, currentTrack.id, showToast]);
+  }, [isTauri, currentTrack?.id, showToast]);
 
-  const handleRemoveTrack = useCallback(
-    (trackId: string) => {
-      setTracks((prev) => {
-        if (prev.length <= 1) return prev;
-        const nextList = prev.filter((t) => t.id !== trackId);
-        if (trackId === currentTrackId && nextList[0]) {
-          setCurrentTrackId(nextList[0].id);
-        }
-        return nextList;
-      });
-    },
-    [currentTrackId]
-  );
+  const handleRemoveTrack = useCallback((trackId: string) => {
+    if (selectionRef.current?.id === trackId) cancelSelection();
+    if (soundingTrackRef.current?.id === trackId) {
+      cancelSelection();
+      soundingTrackRef.current = null;
+      audioEngine.clear();
+      setCurrentTrackId('');
+      setIsPlaying(false);
+      audioTimeRef.current = 0;
+      setCurrentTime(0);
+      setDuration(0);
+    }
+    setTracks(list => list.filter(track => track.id !== trackId));
+  }, [cancelSelection]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -1786,7 +1655,7 @@ export const App: React.FC = () => {
               const added = await inspectNativeAudioPaths(audioPaths);
               appendTracks(added, true);
             }
-            if (lrcPaths.length > 0) {
+            if (lrcPaths.length > 0 && currentTrack) {
               const raw = await readNativeTextFile(lrcPaths[0]);
               setTracks((prev) =>
                 prev.map((t) =>
@@ -1795,7 +1664,7 @@ export const App: React.FC = () => {
               );
               showToast('已载入拖入的歌词文件');
             }
-            if (imgPaths.length > 0) {
+            if (imgPaths.length > 0 && currentTrack) {
               const dataUrl = await readNativeImageDataUrl(imgPaths[0]);
               setTracks((prev) =>
                 prev.map((t) => (t.id === currentTrack.id ? { ...t, coverUrl: dataUrl } : t))
@@ -1811,56 +1680,49 @@ export const App: React.FC = () => {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [isTauri, appendTracks, currentTrack.id, showToast, handleInspectUpdatePath]);
+  }, [isTauri, appendTracks, currentTrack?.id, showToast, handleInspectUpdatePath]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        togglePlay();
-      } else if (e.key === 'e' || e.key === 'E') {
-        cycleSpatialEffect();
-      } else if (e.key === 'v' || e.key === 'V') {
-        setSettings((prev) => {
-          const nextLayout = prev.lyricStageLayout === 'spatial_plane' ? 'cinema' : 'spatial_plane';
-          showToast(nextLayout === 'spatial_plane' ? '歌词模式：3D 平面（专属律动横移）' : '歌词模式：电影单句');
-          return nextLayout === 'spatial_plane'
-            ? {
-                ...prev,
-                lyricStageLayout: 'spatial_plane',
-                cameraMode: 'static',
-                spatialPlaneMotion: prev.spatialPlaneMotion || 'rhythmic_glide',
-              }
-            : { ...prev, lyricStageLayout: 'cinema' };
-        });
-      } else if (e.key === 'c' || e.key === 'C') {
-        handleToggleIslandButton();
-      } else if (e.key === 't' || e.key === 'T') {
-        setTweakOpen((v) => !v);
-      } else if (e.key === 'l' || e.key === 'L') {
-        setPlaylistOpen((v) => !v);
-      } else if (e.key === 'ArrowRight') {
-        handleSeek(audioTimeRef.current + 5);
-      } else if (e.key === 'ArrowLeft') {
-        handleSeek(Math.max(0, audioTimeRef.current - 5));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setVolume((v) => Math.min(1, +(v + 0.08).toFixed(2)));
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setVolume((v) => Math.max(0, +(v - 0.08).toFixed(2)));
-      } else if (e.key === 'Escape') {
-        setUpdateModalOpen(false);
-        setTweakOpen(false);
-        setPlaylistOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [togglePlay, cycleSpatialEffect, handleToggleIslandButton, handleSeek]);
+  const onPlayerKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === 'e' || e.key === 'E') {
+      cycleSpatialEffect();
+    } else if (e.key === 'v' || e.key === 'V') {
+      setSettings((prev) => {
+        const nextLayout = prev.lyricStageLayout === 'spatial_plane' ? 'cinema' : 'spatial_plane';
+        showToast(nextLayout === 'spatial_plane' ? '歌词模式：3D 平面（专属律动横移）' : '歌词模式：电影单句');
+        return nextLayout === 'spatial_plane'
+          ? {
+              ...prev,
+              lyricStageLayout: 'spatial_plane',
+              cameraMode: 'static',
+              spatialPlaneMotion: prev.spatialPlaneMotion || 'rhythmic_glide',
+            }
+          : { ...prev, lyricStageLayout: 'cinema' };
+      });
+    } else if (e.key === 'c' || e.key === 'C') {
+      handleToggleIslandButton();
+    } else if (e.key === 't' || e.key === 'T') {
+      setTweakOpen((v) => !v);
+    } else if (e.key === 'l' || e.key === 'L') {
+      setPlaylistOpen((v) => !v);
+    } else if (e.key === 'ArrowRight') {
+      handleSeek(audioTimeRef.current + 5);
+    } else if (e.key === 'ArrowLeft') {
+      handleSeek(Math.max(0, audioTimeRef.current - 5));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setVolume((v) => Math.min(1, +(v + 0.08).toFixed(2)));
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setVolume((v) => Math.max(0, +(v - 0.08).toFixed(2)));
+    } else if (e.key === 'Escape') {
+      setUpdateModalOpen(false);
+      setTweakOpen(false);
+      setPlaylistOpen(false);
+    }
+  }, [togglePlay, cycleSpatialEffect, handleToggleIslandButton, handleSeek, showToast]);
 
   const handleWebDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -1888,14 +1750,14 @@ export const App: React.FC = () => {
         return tr;
       });
       appendTracks(built, true);
-    } else if (lrcText) {
+    } else if (lrcText && currentTrack) {
       setTracks((prev) =>
         prev.map((t) => (t.id === currentTrack.id ? { ...t, lyricsRaw: lrcText } : t))
       );
       showToast('已载入歌词文件');
     }
 
-    if (imgFile) {
+    if (imgFile && currentTrack) {
       const url = URL.createObjectURL(imgFile);
       setTracks((prev) =>
         prev.map((t) => (t.id === currentTrack.id ? { ...t, coverUrl: url } : t))
@@ -1904,28 +1766,29 @@ export const App: React.FC = () => {
     }
   };
 
-  const controlsVisible =
-    !settings.autoHideControls || uiActive || !isPlaying || playlistOpen || tweakOpen;
-
   const trackNoLabel = fmActive
     ? `FM · ${FM_MODE_LABELS[fmMode]}`
-    : `${String(currentTrackIndex + 1).padStart(2, '0')} / ${String(tracks.length).padStart(2, '0')}`;
+    : tracks.length > 0
+    ? `${String(Math.max(1, currentTrackIndex + 1)).padStart(2, '0')} / ${String(tracks.length).padStart(2, '0')}`
+    : '00 / 00';
 
   const activeEffectHud =
     EFFECT_CYCLE.find((e) => e.id === (settings.showRibbons ? settings.spatialEffect : 'none'))
       ?.hud ?? '3D MATRIX';
 
   const isCurrentLiked = Boolean(
-    (currentTrack.neteaseId && likedIds.has(currentTrack.neteaseId)) ||
-      (currentTrack.qqMid && qqLikedMids.has(currentTrack.qqMid))
+    (currentTrack?.neteaseId && likedIds.has(currentTrack.neteaseId)) ||
+      (currentTrack?.qqMid && qqLikedMids.has(currentTrack.qqMid))
   );
 
   return (
-    <main
+    <PlayerShell
+      palette={palette}
+      canHideControls={settings.autoHideControls && isPlaying && !playlistOpen && !tweakOpen && !crossfade}
+      onPlayerKeyDown={onPlayerKeyDown}
       className={`lume-app ${palette.isDark ? 'theme-dark' : 'theme-light'}`}
       style={{ '--stage-scale': stageScale.toFixed(3) } as React.CSSProperties}
       onMouseMove={(e) => {
-        pokeUi();
         const nx = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
         const ny = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
         mouseNormRef.current = { x: Math.max(-1, Math.min(1, nx)), y: Math.max(-1, Math.min(1, ny)) };
@@ -1933,7 +1796,6 @@ export const App: React.FC = () => {
       onMouseLeave={() => {
         mouseNormRef.current = { x: 0, y: 0 };
       }}
-      onMouseDown={pokeUi}
       onDragOver={(e) => {
         e.preventDefault();
         if (!isTauri) setIsDragHover(true);
@@ -1948,20 +1810,18 @@ export const App: React.FC = () => {
         palette={palette}
         settings={settings}
         cameraRef={cameraRef}
-        coverUrl={currentTrack.coverUrl}
+        coverUrl={currentTrack?.coverUrl}
       />
 
       {/* Editorial Perimeter Framing */}
       <div
-        className={`editorial-frame ${palette.isDark ? 'is-dark' : ''} ${
-          controlsVisible ? 'has-dock-visible' : ''
-        }`}
+        className={`editorial-frame ${palette.isDark ? 'is-dark' : ''}`}
         aria-hidden="true"
       >
         <div className="editorial-corner editorial-bl">
           <span className="editorial-index">{trackNoLabel}</span>
           <span className="editorial-hairline" />
-          <span className="editorial-caption">{currentTrack.title}</span>
+          <span className="editorial-caption">{currentTrack ? currentTrack.title : 'LUME'}</span>
         </div>
         <div className="editorial-corner editorial-br">
           <span className={`editorial-pulse-dot ${isPlaying ? 'is-playing' : ''}`} />
@@ -1971,7 +1831,6 @@ export const App: React.FC = () => {
 
       {/* Layer 3: Frameless Top Window Chrome */}
       <WindowChrome
-        visible={controlsVisible}
         isDark={palette.isDark}
         isTauri={isTauri}
         onOpenUpdate={() => {
@@ -1985,59 +1844,71 @@ export const App: React.FC = () => {
       <div
         className={`stage-viewport ${tweakOpen ? 'has-right-drawer' : ''} ${
           playlistOpen ? 'has-left-drawer' : ''
-        } ${controlsVisible ? 'has-dock' : ''}`}
+        }`}
       >
         {/* Layer 2: True-3D Camera-Frustum Spatial Effects (Dot Matrix / Silk Ink / Starfield / Rings / Aurora / Prism) */}
         <SilkRibbonsCanvas
           palette={palette}
           settings={settings}
+          lyricsRef={linesRef}
           islandStage={stageIslandStage}
           shotPlan={shotPlan}
           cameraRef={cameraRef}
           stageScale={stageScale}
         />
 
-        {/* Layer 4: 3D Dynamic Island 3-Stage Morphing Album Cover Card */}
-        <DynamicIslandCard
-          stage={stageIslandStage}
-          track={currentTrack}
-          settings={settings}
-          palette={palette}
-          stageScale={stageScale}
-          tiltRef={islandTiltRef}
-          onCardClick={() => {
-            if (effectiveIslandStage === 'pill') setManualStage('wide');
-            else hideIslandManual();
-          }}
+        {/* Idle Main-Stage Brand Display (Icon + Lume + Version; auto-hides when music plays) */}
+        <BrandHero
+          variant="idle"
+          isDark={palette.isDark}
+          visible={showIdleBrand}
         />
 
+        {/* Layer 4: 3D Dynamic Island 3-Stage Morphing Album Cover Card */}
+        {currentTrack && !showIdleBrand && (
+          <DynamicIslandCard
+            stage={stageIslandStage}
+            track={currentTrack}
+            settings={settings}
+            palette={palette}
+            stageScale={stageScale}
+            tiltRef={islandTiltRef}
+            onCardClick={() => {
+              if (effectiveIslandStage === 'pill') setManualStage('wide');
+              else hideIslandManual();
+            }}
+          />
+        )}
+
         {/* Layer 5: 3D Spatial Lyric Plane OR Silky 120fps Beat-Locked Cinema Lyrics */}
-        {isSpatialPlane ? (
-          <SpatialLyricPlane
-            lines={lyricLines}
-            activeIndex={activeLyricIndex}
-            audioTimeRef={audioTimeRef}
-            isPlaying={isPlaying}
-            settings={settings}
-            palette={palette}
-            track={currentTrack}
-            worldLayerRef={worldLayerRef}
-            onSeek={handleSeek}
-          />
-        ) : (
-          <LyricStage
-            lines={lyricLines}
-            activeIndex={activeLyricIndex}
-            currentTime={currentTime}
-            audioTimeRef={audioTimeRef}
-            isPlaying={isPlaying}
-            settings={settings}
-            palette={palette}
-            islandStage={stageIslandStage}
-            track={currentTrack}
-            shotPlan={shotPlan}
-            worldLayerRef={worldLayerRef}
-          />
+        {currentTrack && !showIdleBrand && (
+          isSpatialPlane ? (
+            <SpatialLyricPlane
+              lines={lyricLines}
+              activeIndex={activeLyricIndex}
+              audioTimeRef={audioTimeRef}
+              isPlaying={isPlaying}
+              settings={settings}
+              palette={palette}
+              track={currentTrack}
+              worldLayerRef={worldLayerRef}
+              onSeek={handleSeek}
+            />
+          ) : (
+            <LyricStage
+              lines={lyricLines}
+              activeIndex={activeLyricIndex}
+              currentTime={currentTime}
+              audioTimeRef={audioTimeRef}
+              isPlaying={isPlaying}
+              settings={settings}
+              palette={palette}
+              islandStage={stageIslandStage}
+              track={currentTrack}
+              shotPlan={shotPlan}
+              worldLayerRef={worldLayerRef}
+            />
+          )
         )}
 
         {/* Layer 6: Bottom Phosphor-Trail Precision Acoustic Oscilloscope */}
@@ -2046,13 +1917,15 @@ export const App: React.FC = () => {
 
       {/* Layer 7: Minimalist Auto-Hiding Control Dock */}
       <ControlDock
-        visible={controlsVisible}
         isDark={palette.isDark}
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}
         volume={volume}
         playMode={settings.playMode}
+        crossfadeEnabled={crossfadeEnabled}
+        crossfade={crossfade}
+        onToggleCrossfade={() => updateSettings({ crossfadeEnabled: !crossfadeEnabled })}
         islandStage={stageIslandStage}
         track={currentTrack}
         playlistOpen={playlistOpen}
@@ -2067,14 +1940,14 @@ export const App: React.FC = () => {
         onVolumeChange={setVolume}
         onCyclePlayMode={handleCyclePlayMode}
         onToggleLike={
-          currentTrack.neteaseId
+          currentTrack?.neteaseId
             ? () => handleToggleLikeSong(currentTrack.neteaseId!)
-            : currentTrack.qqMid && currentTrack.qqSongId
+            : currentTrack?.qqMid && currentTrack?.qqSongId
             ? () => handleToggleLikeQqSong({ id: currentTrack.qqSongId!, mid: currentTrack.qqMid! })
             : undefined
         }
         onTrashFm={
-          fmActive && currentTrack.neteaseId
+          fmActive && currentTrack?.neteaseId
             ? () => handleTrashFmSong(currentTrack.neteaseId!)
             : undefined
         }
@@ -2115,7 +1988,7 @@ export const App: React.FC = () => {
         onTrashFmSong={handleTrashFmSong}
         onToggleLikeSong={handleToggleLikeSong}
         onToggleLikeQqSong={handleToggleLikeQqSong}
-        onSelectTrack={(t) => selectTrack(t, true)}
+        onSelectTrack={(t) => selectTrack(t)}
         onRemoveTrack={handleRemoveTrack}
         onImportFiles={handleImportFiles}
         onImportFolder={handleImportFolder}
@@ -2206,7 +2079,7 @@ export const App: React.FC = () => {
         style={{ display: 'none' }}
         onChange={async (e) => {
           const file = e.target.files?.[0];
-          if (file) {
+          if (file && currentTrack) {
             const raw = await file.text();
             setTracks((prev) =>
               prev.map((t) => (t.id === currentTrack.id ? { ...t, lyricsRaw: raw } : t))
@@ -2223,7 +2096,7 @@ export const App: React.FC = () => {
         style={{ display: 'none' }}
         onChange={(e) => {
           const file = e.target.files?.[0];
-          if (file) {
+          if (file && currentTrack) {
             const url = URL.createObjectURL(file);
             setTracks((prev) =>
               prev.map((t) => (t.id === currentTrack.id ? { ...t, coverUrl: url } : t))
@@ -2233,7 +2106,7 @@ export const App: React.FC = () => {
           e.target.value = '';
         }}
       />
-    </main>
+    </PlayerShell>
   );
 };
 

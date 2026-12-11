@@ -38,7 +38,7 @@ import {
 interface KugouPanelProps {
   active: boolean;
   kugouUser: KugouUser | null;
-  currentTrack: Track;
+  currentTrack: Track | null;
   quality: NeteaseQuality;
   fmActive: boolean;
   fmQueue: KugouTrackItem[];
@@ -270,8 +270,8 @@ export const KugouPanel: React.FC<KugouPanelProps> = ({
 
   const renderSongRow = (item: KugouTrackItem, contextList?: KugouTrackItem[]) => {
     const isPlayingThis =
-      Boolean(currentTrack.kugouHash) &&
-      currentTrack.kugouHash?.toLowerCase() === item.hash.toLowerCase();
+      Boolean(currentTrack?.kugouHash) &&
+      currentTrack?.kugouHash?.toLowerCase() === item.hash.toLowerCase();
     return (
       <div
         key={`${item.hash}-${item.albumAudioId}`}

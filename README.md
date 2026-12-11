@@ -14,7 +14,7 @@
 
 ## 安装与更新
 
-- **首次安装**：前往 [Releases](https://github.com/Trip1eY/Lume/releases/latest) 下载 `Lume_x.x.x_x64-setup.exe` 双击安装即可（无需管理员权限）。
+- **首次安装**可运行 v0.5.0 的 Windows 安装程序，启动后即可更新到最新版。[下载 Windows 安装程序](https://github.com/Trip1eY/Lume/releases/download/v0.5.0/Lume_0.5.0_x64-setup.exe)
 - **自动更新**：`v0.4.0` 及以上版本启动时会自动检测 GitHub Releases 并自动下载更新。
 - **离线更新**：也可从 Releases 下载 `Lume-vX.Y.Z-update.zip`，直接拖进正在运行的 Lume 窗口一键升级。
 
@@ -27,10 +27,10 @@
 npm install
 npm run tauri dev
 
-# 2. 构建正式版 + 生成更新包 + 发布 GitHub Release
-npm run build
-cargo build --release --offline --features custom-protocol --manifest-path src-tauri/Cargo.toml
-npx tauri bundle --bundles nsis
-powershell -ExecutionPolicy Bypass -File scripts/pack-update-zip.ps1 -Version "0.4.0"
-powershell -ExecutionPolicy Bypass -File scripts/publish-release.ps1 -Version "0.4.0"
+# 2. 构建 Windows 更新包（更新说明取自 docs/releases/v<版本号>.md）
+npm run tauri -- build --no-bundle --ci
+pwsh -File scripts/pack-update-zip.ps1
+
+# 3. 推送该版本的提交和标签后，发布更新包
+pwsh -File scripts/publish-release.ps1 -UpdateOnly
 ```

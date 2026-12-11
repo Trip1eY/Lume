@@ -3,14 +3,12 @@ import { Minus, Square, X, Pin } from 'lucide-react';
 import { APP_VERSION } from '../utils/changelog';
 
 interface WindowChromeProps {
-  visible: boolean;
   isDark: boolean;
   isTauri: boolean;
   onOpenUpdate: () => void;
 }
 
 export const WindowChrome: React.FC<WindowChromeProps> = ({
-  visible,
   isDark,
   isTauri,
   onOpenUpdate,
@@ -37,7 +35,7 @@ export const WindowChrome: React.FC<WindowChromeProps> = ({
 
   return (
     <header
-      className={`window-chrome ${visible ? 'is-visible' : ''} ${isDark ? 'is-dark' : ''}`}
+      className={`window-chrome ${isDark ? 'is-dark' : ''}`}
       data-tauri-drag-region
     >
       <div className="chrome-brand" data-tauri-drag-region>

@@ -17,17 +17,19 @@ import {
   ThumbsDown,
 } from 'lucide-react';
 import { IslandStage, PlayMode, Track } from '../types';
+import { CROSSFADE_SECONDS, type CrossfadeProgress } from '../audio/crossfadePlayer';
 
 interface ControlDockProps {
-  visible: boolean;
   isDark: boolean;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
   volume: number;
   playMode: PlayMode;
+  crossfadeEnabled: boolean;
+  crossfade: CrossfadeProgress | null;
   islandStage: IslandStage;
-  track: Track;
+  track: Track | null;
   playlistOpen: boolean;
   tweakOpen: boolean;
   isLiked: boolean;
@@ -39,6 +41,7 @@ interface ControlDockProps {
   onSeek: (time: number) => void;
   onVolumeChange: (v: number) => void;
   onCyclePlayMode: () => void;
+  onToggleCrossfade: () => void;
   onToggleLike?: () => void;
   onTrashFm?: () => void;
   onToggleIsland: () => void;
@@ -55,13 +58,14 @@ function fmt(sec: number): string {
 }
 
 export const ControlDock: React.FC<ControlDockProps> = ({
-  visible,
   isDark,
   isPlaying,
   currentTime,
   duration,
   volume,
   playMode,
+  crossfadeEnabled,
+  crossfade,
   islandStage,
   track,
   playlistOpen,
@@ -75,6 +79,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onSeek,
   onVolumeChange,
   onCyclePlayMode,
+  onToggleCrossfade,
   onToggleLike,
   onTrashFm,
   onToggleIsland,
@@ -82,8 +87,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleTweak,
   onQuickImport,
 }) => {
-  const safeDuration = Math.max(0.1, duration || track.duration || 1);
-  const pct = Math.max(0, Math.min(100, (currentTime / safeDuration) * 100));
+  const safeDuration = Math.max(0.1, duration || track?.duration || 1);
+  const pct = track ? Math.max(0, Math.min(100, (currentTime / safeDuration) * 100)) : 0;
+  const crossfadeStyle = crossfade ? {
+    '--crossfade-duration': `${crossfade.duration}s`,
+    '--crossfade-from': `${crossfade.from * 100}%`,
+    '--crossfade-to': `${crossfade.to * 100}%`,
+  } as React.CSSProperties : undefined;
 
   const playModeTitle =
     playMode === 'single_loop'
@@ -93,14 +103,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       : '列表循环（点击切换单曲循环）';
 
   return (
-    <div className={`control-dock-wrap ${visible ? 'is-visible' : ''} ${isDark ? 'is-dark' : ''}`}>
+    <div className={`control-dock-wrap ${isDark ? 'is-dark' : ''}`}>
       <div className="control-dock">
         {/* Hairline Progress Bar */}
         <div className="dock-progress-row">
           <span className="dock-time">{fmt(currentTime)}</span>
           <div className="dock-scrubber">
-            <div className="dock-scrubber-track">
+            <div className="dock-scrubber-track" data-crossfading={crossfade ? '' : undefined} style={crossfadeStyle}>
               <div className="dock-scrubber-fill" style={{ width: `${pct}%` }} />
+              {crossfade && <span key={crossfade.start} className="dock-crossfade-light" aria-hidden="true" />}
             </div>
             <input
               type="range"
@@ -113,7 +124,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               onChange={(e) => onSeek(parseFloat(e.target.value))}
             />
           </div>
-          <span className="dock-time">{fmt(safeDuration)}</span>
+          <span className="dock-time">{track ? fmt(safeDuration) : '00:00'}</span>
         </div>
 
         {/* Main Minimalist Controls */}
@@ -133,12 +144,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             >
               <Plus size={16} strokeWidth={1.7} />
             </button>
-            <div className="dock-track-chip" title={`${track.title} — ${track.artist}`}>
+            <div
+              className="dock-track-chip"
+              title={track ? `${track.title} — ${track.artist}` : '尚未播放曲目'}
+            >
               {fmActive && <span className="dock-fm-pill">漫游·{fmModeLabel || '智能'}</span>}
-              {track.qualityLabel && <span className="dock-qual-pill">{track.qualityLabel}</span>}
-              <span className="dock-track-name">{track.title}</span>
+              {track?.qualityLabel && <span className="dock-qual-pill">{track.qualityLabel}</span>}
+              <span className="dock-track-name">{track ? track.title : 'Lume'}</span>
               <span className="dock-track-sep">·</span>
-              <span className="dock-track-artist">{track.artist}</span>
+              <span className="dock-track-artist">{track ? track.artist : '待播放'}</span>
             </div>
           </div>
 
@@ -185,7 +199,19 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               <SkipForward size={16} strokeWidth={1.7} />
             </button>
 
-            {track.neteaseId && onToggleLike && (
+            <button
+              type="button"
+              className={`dock-icon-btn${crossfadeEnabled ? ' is-active' : ''}`}
+              aria-label="平滑切歌"
+              aria-pressed={crossfadeEnabled}
+              title={`${crossfadeEnabled ? '关闭' : '启用'}平滑切歌（${CROSSFADE_SECONDS} 秒）`}
+              onClick={onToggleCrossfade}
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+            >
+              <span className="dock-crossfade-symbol" aria-hidden="true">~</span>
+            </button>
+
+            {track?.neteaseId && onToggleLike && (
               <button
                 className={`dock-icon-btn ${isLiked ? 'is-liked-dock' : ''}`}
                 onClick={onToggleLike}

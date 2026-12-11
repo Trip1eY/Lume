@@ -51,7 +51,7 @@ body,
 }
 
 @media (min-width: 900px) {
-  .editorial-frame:not(.has-dock-visible) {
+  .lume-app[data-welcome='done']:not([data-controls-visible]) > .editorial-frame {
     opacity: 1;
   }
 }
@@ -139,6 +139,10 @@ body,
   pointer-events: none;
 }
 
+.silk-ribbons-canvas.is-optical-grating {
+  position: fixed;
+}
+
 /* =========================================================
    Layer 3: Minimalist Auto-Hiding Frameless Window Chrome
    ========================================================= */
@@ -156,7 +160,8 @@ body,
   transition: opacity 420ms ease;
 }
 
-.window-chrome.is-visible,
+.lume-app[data-welcome='showing'] > .window-chrome,
+.lume-app[data-controls-visible] > .window-chrome,
 .window-chrome:hover {
   opacity: 1;
 }
@@ -652,7 +657,7 @@ body,
     bottom 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.stage-viewport.has-dock .waveform-dock {
+.lume-app[data-controls-visible] .waveform-dock {
   bottom: 106px;
 }
 
@@ -680,10 +685,17 @@ body,
   transition: opacity 380ms ease, transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.control-dock-wrap.is-visible {
+.lume-app[data-controls-visible] > .control-dock-wrap {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   pointer-events: auto;
+}
+
+/* Prepaint the glass under the 96% opaque curtain. Its contribution is below
+   one color level, and the first visible dock frame can reuse the blur shader. */
+.lume-app[data-welcome='showing'] > .control-dock-wrap {
+  opacity: 0.015625;
+  transition: none;
 }
 
 .control-dock {
@@ -729,6 +741,7 @@ body,
 }
 
 .dock-scrubber-track {
+  position: relative;
   width: 100%;
   height: 2px;
   border-radius: 99px;
@@ -753,6 +766,43 @@ body,
 
 .control-dock-wrap.is-dark .dock-scrubber-fill {
   background: #eff3f8;
+}
+
+.dock-scrubber-track[data-crossfading] {
+  height: 3px;
+}
+
+.dock-crossfade-light {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: #377b83;
+  background: linear-gradient(90deg, transparent, currentColor, transparent) center / clamp(22px, 12%, 62px) 100% no-repeat;
+  animation: dock-crossfade-sweep var(--crossfade-duration) ease-in-out both;
+}
+
+.control-dock-wrap.is-dark .dock-crossfade-light {
+  color: #c5eff5;
+}
+
+.dock-scrubber-track[data-crossfading] .dock-scrubber-fill {
+  animation: dock-crossfade-fill var(--crossfade-duration) ease-in-out both;
+}
+
+@keyframes dock-crossfade-sweep {
+  from { transform: translateX(calc(var(--crossfade-from) - 50%)); opacity: 0; }
+  18%, 72% { opacity: 1; }
+  to { transform: translateX(calc(var(--crossfade-to) - 50%)); opacity: 0; }
+}
+
+@keyframes dock-crossfade-fill {
+  0%, 100% { opacity: 1; }
+  42%, 58% { opacity: 0.18; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-crossfade-light { display: none; }
+  .dock-scrubber-track[data-crossfading] .dock-scrubber-fill { animation: none; }
 }
 
 .dock-scrubber-input {
@@ -835,6 +885,12 @@ body,
 .dock-icon-btn.is-active {
   opacity: 1;
   background: rgba(20, 24, 28, 0.095);
+}
+
+.dock-crossfade-symbol {
+  font-size: 21px;
+  font-weight: 500;
+  line-height: 1;
 }
 
 .control-dock-wrap.is-dark .dock-icon-btn:hover {
@@ -3281,4 +3337,298 @@ body,
   line-height: 1.45;
   opacity: 0.62;
   margin-top: 2px;
+}
+
+/* =========================================================
+   Launch Welcome Splash & Idle Main-Stage Brand Lockup
+   ========================================================= */
+.lume-app:not([data-welcome='done']) > .editorial-frame {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lume-app[data-welcome='showing'] > .stage-viewport {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lume-app[data-welcome='exiting'] > .stage-viewport {
+  pointer-events: none;
+  animation: lumeStageOpacityIn 880ms 1940ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lume-app[data-welcome='exiting'] .lume-idle-brand.is-visible {
+  animation: lumeIdleBrandDive 880ms 1940ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes lumeStageOpacityIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes lumeIdleBrandDive {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.stage-viewport {
+  transition:
+    left 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    right 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lume-splash-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+}
+
+.lume-splash-screen.is-exiting {
+  pointer-events: none;
+}
+
+.lume-splash-screen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgb(243, 246, 250);
+  opacity: 0.96;
+}
+
+.lume-splash-screen.is-dark::before {
+  background: rgb(8, 10, 16);
+}
+
+.lume-splash-screen.is-exiting::before {
+  animation: lumeCurtainOut 940ms 1940ms cubic-bezier(0.33333, 0, 0.66667, 1) both;
+}
+
+@keyframes lumeCurtainOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.lume-rift-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.lume-splash-ripple {
+  position: absolute;
+  z-index: 3;
+  width: 88px;
+  height: 88px;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+
+.lume-splash-ripple circle {
+  --ripple-duration: 800ms;
+  animation:
+    lumeRippleOut var(--ripple-duration) cubic-bezier(0.25, 0.53, 0.55, 0.96),
+    lumeRippleThin var(--ripple-duration) cubic-bezier(0.34, 0.23, 0.6, 0.91);
+}
+
+@keyframes lumeRippleOut {
+  from { r: 4px; }
+  to { r: 43px; }
+}
+
+@keyframes lumeRippleThin {
+  from { stroke-width: 2.25px; }
+  to { stroke-width: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lume-splash-ripple { display: none; }
+}
+
+.lume-splash-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transform: translate3d(0, -10px, 0) scale(1);
+  transition:
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 320ms ease,
+    filter 360ms ease;
+  animation: lumeSplashFadeIn 780ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lume-splash-screen.is-exiting .lume-splash-content {
+  animation: lumeSplashContentOut 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes lumeSplashContentOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, -10px, 0) scale(1);
+    filter: blur(0px);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -28px, 0) scale(1.06);
+    filter: blur(10px);
+  }
+}
+
+.lume-brand-lockup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.lume-brand-icon {
+  width: 62px;
+  height: 62px;
+  border-radius: 17px;
+  display: block;
+  object-fit: cover;
+  box-shadow:
+    0 14px 36px rgba(10, 16, 24, 0.2),
+    0 2px 8px rgba(10, 16, 24, 0.12);
+}
+
+.is-dark .lume-brand-icon {
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.lume-brand-wordmark {
+  font-family: 'Inter', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+  font-size: 46px;
+  font-weight: 300;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  color: rgba(18, 22, 28, 0.92);
+}
+
+.is-dark .lume-brand-wordmark {
+  color: rgba(244, 248, 255, 0.94);
+}
+
+.lume-brand-version {
+  margin-top: 16px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 12px;
+  border-radius: 999px;
+  color: rgba(22, 28, 36, 0.58);
+  background: rgba(20, 26, 34, 0.055);
+  border: 1px solid rgba(20, 26, 34, 0.08);
+}
+
+.is-dark .lume-brand-version {
+  color: rgba(232, 240, 250, 0.62);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.lume-splash-hint {
+  margin-top: 44px;
+  font-size: 12px;
+  letter-spacing: 0.26em;
+  color: rgba(22, 28, 36, 0.42);
+  animation: lumeHintPulse 2.6s ease-in-out infinite;
+}
+
+.is-dark .lume-splash-hint {
+  color: rgba(232, 240, 250, 0.42);
+}
+
+/* Main Stage Idle Brand Display (auto-hides on playback) */
+.lume-idle-brand {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: calc(74px * var(--stage-scale, 1));
+  pointer-events: none;
+  user-select: none;
+  transition:
+    opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 520ms ease;
+}
+
+.lume-idle-brand.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  filter: blur(0px);
+  /* Keep the idle logo on its layer when the opening zoom hands it to the stage. */
+  will-change: opacity, transform;
+}
+
+.lume-idle-brand.is-hidden {
+  opacity: 0;
+  transform: translate3d(0, -10px, 0) scale(0.95);
+  filter: blur(8px);
+}
+
+.lume-brand-icon-idle {
+  width: 54px;
+  height: 54px;
+  border-radius: 15px;
+}
+
+.lume-brand-wordmark-idle {
+  font-size: 40px;
+}
+
+.lume-brand-version-idle {
+  margin-top: 14px;
+}
+
+@keyframes lumeSplashFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, -10px, 0) scale(1);
+    filter: blur(0px);
+  }
+}
+
+@keyframes lumeHintPulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.72;
+  }
 }

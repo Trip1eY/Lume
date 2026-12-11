@@ -10,6 +10,11 @@ import {
 import { deriveAutoTailEcho, detectSmartEcho } from '../utils/lrcParser';
 import { ShotPlan } from '../utils/cameraChoreography';
 import { audioEngine } from '../audio/audioEngine';
+import {
+  resolveLyricFontFamily,
+  resolveLyricFontWeight,
+  resolveLyricTextShadow,
+} from '../utils/typography';
 
 interface LyricStageProps {
   lines: LyricLine[];
@@ -99,16 +104,6 @@ function easeOutBack(x: number): number {
 function easeInOutSine(x: number): number {
   const c = clamp01(x);
   return -(Math.cos(Math.PI * c) - 1) / 2;
-}
-
-function getFontFamily(style: TweakSettings['fontStyle'], isLatin: boolean): string {
-  if (style === 'editorial_serif' || (style === 'minimal_sans' && isLatin)) {
-    return '"Georgia", "Times New Roman", "Noto Serif SC", "Songti SC", "STSong", serif';
-  }
-  if (style === 'ultra_light') {
-    return '"PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI Light", "Microsoft YaHei", sans-serif';
-  }
-  return '"PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif';
 }
 
 interface EntryModel {
@@ -611,7 +606,7 @@ export const LyricStage: React.FC<LyricStageProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [audioTimeRef]);
 
-  const fontWeight = settings.fontStyle === 'ultra_light' ? 300 : 400;
+  const fontWeight = resolveLyricFontWeight(settings.fontStyle, false);
   const shiftClass =
     islandStage === 'hidden'
       ? 'lyric-stage-center'
@@ -625,16 +620,14 @@ export const LyricStage: React.FC<LyricStageProps> = ({
   const useWorldCamera = settings.cameraMode !== 'static' && islandStage === 'hidden';
   const depth = Math.max(0.2, settings.spatialDepth);
 
-  const textShadow = palette.isDark
-    ? '0 10px 34px rgba(0, 0, 0, 0.56), 0 0 24px rgba(155, 222, 248, 0.12)'
-    : '0 8px 26px rgba(18, 32, 42, 0.08), 0 2px 14px rgba(255, 255, 255, 0.88)';
+  const textShadow = resolveLyricTextShadow(settings.lyricTextEffect, palette);
 
   return (
     <div className={`lyric-stage ${shiftClass}`}>
       {!showIdleCoverTitle ? (
         <div ref={worldLayerRef} className="lyric-world-layer">
           {entries.map((entry) => {
-            const fontFamily = getFontFamily(settings.fontStyle, entry.isLatin);
+            const fontFamily = resolveLyricFontFamily(settings.fontStyle, entry.isLatin);
             const wp = shotPlan.waypoints[entry.idx];
             const wx = useWorldCamera && wp ? wp.x : 0;
             const wy = useWorldCamera && wp ? wp.y : 0;
@@ -720,7 +713,7 @@ export const LyricStage: React.FC<LyricStageProps> = ({
           className="lyric-empty-title"
           style={{
             color: palette.inkPrimary,
-            fontFamily: getFontFamily(settings.fontStyle, false),
+            fontFamily: resolveLyricFontFamily(settings.fontStyle, false),
             opacity: islandStage === 'hidden' ? 0.92 : 0,
             textShadow,
           }}

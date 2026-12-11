@@ -191,7 +191,15 @@ export type ThemeMode =
 
 export type WaveformStyle = 'needle' | 'silk' | 'bars';
 
-export type FontStyle = 'minimal_sans' | 'editorial_serif' | 'ultra_light';
+export type FontStyle =
+  | 'minimal_sans'
+  | 'ultra_light'
+  | 'editorial_serif'
+  | 'bold_modern'
+  | 'classic_kai'
+  | 'rounded_soft';
+
+export type LyricTextEffect = 'soft' | 'float_shadow' | 'extrude_3d' | 'neon_glow';
 
 export type IslandStage = 'hidden' | 'pill' | 'square' | 'wide';
 
@@ -239,6 +247,7 @@ export interface TweakSettings {
   fontSize: number;
   letterSpacing: number;
   fontStyle: FontStyle;
+  lyricTextEffect: LyricTextEffect;
   charStaggerMs: number;
   charEnterDurationMs: number;
   enterBlurPx: number;
@@ -288,6 +297,7 @@ export interface TweakSettings {
   // NetEase Audio Quality & Playback Loop/Shuffle Mode
   neteaseQuality: NeteaseQuality;
   playMode: PlayMode;
+  crossfadeEnabled: boolean;
 }
 
 export interface PaletteColors {

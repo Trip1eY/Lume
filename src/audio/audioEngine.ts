@@ -1,25 +1,47 @@
+import { CrossfadePlayer } from './crossfadePlayer';
+
 export interface AudioAnalysisFrame {
   timeDomain: Float32Array;
   frequency: Uint8Array;
   energy: number;
   bass: number;
   mid: number;
+  vocalLevel: number;
   beatPulse: number;
   beatPhase: number;
   isPlaying: boolean;
 }
 
-class LumeAudioEngine {
-  private audio: HTMLAudioElement;
-  private ctx: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
-  private sourceNode: MediaElementAudioSourceNode | null = null;
+function bandPower(spectrum: Uint8Array, binHz: number, lowHz: number, highHz: number): number {
+  const start = Math.max(1, Math.ceil(lowHz / binHz));
+  const end = Math.min(spectrum.length, Math.ceil(highHz / binHz));
+  let sum = 0;
+  for (let i = start; i < end; i++) {
+    const level = spectrum[i] / 255;
+    sum += level * level;
+  }
+  return sum / Math.max(1, end - start);
+}
+
+// Estimate the vocal envelope in the mix from energy in both vowel resonance bands.
+function estimateVocalLevel(spectrum: Uint8Array, binHz: number, rms: number): number {
+  if (rms < 0.0015) return 0;
+  const body = bandPower(spectrum, binHz, 300, 950);
+  const presence = bandPower(spectrum, binHz, 950, 3200);
+  const bass = bandPower(spectrum, binHz, 45, 180);
+  const hiss = bandPower(spectrum, binHz, 5200, 9000);
+  const contrast = Math.sqrt(body * presence) - 0.18 * bass - 0.72 * hiss - 0.055;
+  return Math.min(1, Math.max(0, contrast) * 2.15) * Math.min(1, rms * 42);
+}
+
+class LumeAudioEngine extends CrossfadePlayer {
   private timeDomain = new Float32Array(1024);
   private frequency = new Uint8Array(512);
 
   private smoothedEnergy = 0;
   private smoothedBass = 0;
   private smoothedMid = 0;
+  private vocalLevel = 0;
 
   private rollingKick = 0.08;
   private prevKick = 0;
@@ -27,85 +49,29 @@ class LumeAudioEngine {
   private beatPhase = 0;
   private lastBeatMs = 0;
   private lastSampleFrameMs = -1;
-  private currentSrc = '';
 
   // External companion mode (SMTC sync with NetEase Cloud Music / QQ Music desktop clients)
   private companionActive = false;
   private companionPlaying = false;
 
   constructor() {
-    this.audio = new Audio();
-    this.audio.crossOrigin = 'anonymous';
-    this.audio.preload = 'auto';
-  }
-
-  get element(): HTMLAudioElement {
-    return this.audio;
+    super();
+    this.addEventListener('sourcechange', () => {
+      this.vocalLevel = 0;
+      this.rollingKick = 0.08;
+      this.prevKick = 0;
+      this.beatPulse = 0;
+    });
+    this.addEventListener('seeking', () => { this.vocalLevel = 0; });
   }
 
   setCompanionState(active: boolean, isPlaying: boolean): void {
+    if (active !== this.companionActive) this.vocalLevel = 0;
     this.companionActive = active;
     this.companionPlaying = isPlaying;
-    if (active && !this.audio.paused) {
-      this.audio.pause();
+    if (active) {
+      this.pause();
     }
-  }
-
-  private ensureGraph(): void {
-    if (this.ctx) return;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
-      this.analyser = this.ctx.createAnalyser();
-      this.analyser.fftSize = 1024;
-      this.analyser.smoothingTimeConstant = 0.66;
-      this.timeDomain = new Float32Array(this.analyser.fftSize);
-      this.frequency = new Uint8Array(this.analyser.frequencyBinCount);
-
-      this.sourceNode = this.ctx.createMediaElementSource(this.audio);
-      this.sourceNode.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
-    } catch (err) {
-      console.warn('[LumeAudioEngine] Web Audio graph init warning:', err);
-    }
-  }
-
-  load(src: string): void {
-    if (this.currentSrc === src) return;
-    this.currentSrc = src;
-    if (!src) {
-      this.audio.removeAttribute('src');
-      return;
-    }
-    this.audio.src = src;
-    this.audio.load();
-    this.rollingKick = 0.08;
-    this.prevKick = 0;
-    this.beatPulse = 0;
-  }
-
-  async play(): Promise<void> {
-    this.ensureGraph();
-    if (this.ctx && this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
-    await this.audio.play();
-  }
-
-  pause(): void {
-    this.audio.pause();
-  }
-
-  seek(seconds: number): void {
-    if (!Number.isFinite(seconds)) return;
-    const max = Number.isFinite(this.audio.duration) ? this.audio.duration : seconds;
-    this.audio.currentTime = Math.max(0, Math.min(seconds, max));
-  }
-
-  setVolume(volume: number): void {
-    this.audio.volume = Math.max(0, Math.min(1, volume));
   }
 
   private synthesizeCompanionFrame(nowMs: number): void {
@@ -141,23 +107,28 @@ class LumeAudioEngine {
     }
   }
 
+  private analysisFrame(isPlaying: boolean): AudioAnalysisFrame {
+    return {
+      timeDomain: this.timeDomain,
+      frequency: this.frequency,
+      energy: this.smoothedEnergy,
+      bass: this.smoothedBass,
+      mid: this.smoothedMid,
+      vocalLevel: isPlaying && !this.companionActive && !this.element.seeking ? this.vocalLevel : 0,
+      beatPulse: this.beatPulse,
+      beatPhase: this.beatPhase,
+      isPlaying,
+    };
+  }
+
   sample(): AudioAnalysisFrame {
     const now = performance.now();
     const isPlaying = this.companionActive
       ? this.companionPlaying
-      : !this.audio.paused && !this.audio.ended;
+      : !this.element.paused && !this.element.ended;
 
     if (now - this.lastSampleFrameMs < 12) {
-      return {
-        timeDomain: this.timeDomain,
-        frequency: this.frequency,
-        energy: this.smoothedEnergy,
-        bass: this.smoothedBass,
-        mid: this.smoothedMid,
-        beatPulse: this.beatPulse,
-        beatPhase: this.beatPhase,
-        isPlaying,
-      };
+      return this.analysisFrame(isPlaying);
     }
     this.lastSampleFrameMs = now;
 
@@ -174,16 +145,7 @@ class LumeAudioEngine {
           this.frequency[i] = Math.floor(this.frequency[i] * 0.82);
         }
       }
-      return {
-        timeDomain: this.timeDomain,
-        frequency: this.frequency,
-        energy: this.smoothedEnergy,
-        bass: this.smoothedBass,
-        mid: this.smoothedMid,
-        beatPulse: this.beatPulse,
-        beatPhase: this.beatPhase,
-        isPlaying,
-      };
+      return this.analysisFrame(isPlaying);
     }
 
     if (this.analyser && isPlaying) {
@@ -197,6 +159,7 @@ class LumeAudioEngine {
       }
       const rms = Math.sqrt(sumSq / this.timeDomain.length);
       const targetEnergy = Math.min(1, rms * 3.6);
+      this.vocalLevel = estimateVocalLevel(this.frequency, this.analyser.context.sampleRate / this.analyser.fftSize, rms);
 
       let bassSum = 0;
       const bassEnd = Math.min(8, this.frequency.length);
@@ -235,6 +198,7 @@ class LumeAudioEngine {
         this.beatPhase += 0.012 + this.smoothedEnergy * 0.028;
       }
     } else {
+      this.vocalLevel = 0;
       this.smoothedEnergy *= 0.88;
       this.smoothedBass *= 0.88;
       this.smoothedMid *= 0.88;
@@ -245,16 +209,7 @@ class LumeAudioEngine {
       }
     }
 
-    return {
-      timeDomain: this.timeDomain,
-      frequency: this.frequency,
-      energy: this.smoothedEnergy,
-      bass: this.smoothedBass,
-      mid: this.smoothedMid,
-      beatPulse: this.beatPulse,
-      beatPhase: this.beatPhase,
-      isPlaying,
-    };
+    return this.analysisFrame(isPlaying);
   }
 }
 

@@ -53,7 +53,7 @@ import { QqMusicPanel } from './QqMusicPanel';
 interface PlaylistDrawerProps {
   open: boolean;
   tracks: Track[];
-  currentTrack: Track;
+  currentTrack: Track | null;
   isDark: boolean;
   neteaseUser: NeteaseUser | null;
   kugouUser: KugouUser | null;
@@ -288,7 +288,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
 
   // Load similar songs when Radar tab is open and a NetEase track is playing
   useEffect(() => {
-    if (!neteaseUser || subTab !== 'radar' || !currentTrack.neteaseId) return;
+    if (!neteaseUser || subTab !== 'radar' || !currentTrack?.neteaseId) return;
     let cancelled = false;
     neteaseGetSimilarSongs(currentTrack.neteaseId)
       .then((list) => {
@@ -298,7 +298,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [neteaseUser, subTab, currentTrack.neteaseId]);
+  }, [neteaseUser, subTab, currentTrack?.neteaseId]);
 
   const handleOpenPlaylist = async (pl: NeteasePlaylist) => {
     setOpenPlaylist(pl);
@@ -355,7 +355,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
 
   const renderSongRow = (item: NeteaseTrackItem, contextList?: NeteaseTrackItem[], showTrash = false) => {
     const isLiked = likedIds.has(item.id);
-    const isPlayingThis = currentTrack.neteaseId === item.id;
+    const isPlayingThis = Boolean(currentTrack?.neteaseId && currentTrack.neteaseId === item.id);
     return (
       <div
         key={item.id}
@@ -805,7 +805,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
                       {similarSongs.length > 0 && (
                         <>
                           <div className="tweak-group-title">
-                            与《{currentTrack.title}》风格相似
+                            与《{currentTrack?.title ?? '当前曲目'}》风格相似
                           </div>
                           <div className="cloud-results">
                             {similarSongs.slice(0, 5).map((item) => renderSongRow(item, similarSongs))}
@@ -957,8 +957,13 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
           </div>
 
           <div className="drawer-body playlist-list">
+            {tracks.length === 0 && (
+              <div className="playlist-drop-hint" style={{ marginTop: 18 }}>
+                播放队列为空 · 点击上方导入本地音频，或切换到「网易 / 酷狗 / QQ」点播曲目
+              </div>
+            )}
             {tracks.map((track) => {
-              const isActive = track.id === currentTrack.id;
+              const isActive = Boolean(currentTrack && track.id === currentTrack.id);
               return (
                 <div
                   key={track.id}
@@ -994,18 +999,16 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
                   </div>
                   <div className="playlist-right">
                     <span className="playlist-dur">{formatDuration(track.duration)}</span>
-                    {tracks.length > 1 && (
-                      <button
-                        className="playlist-del"
-                        title="移出队列"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveTrack(track.id);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
+                    <button
+                      className="playlist-del"
+                      title="移出队列"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveTrack(track.id);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
                   </div>
                 </div>
               );

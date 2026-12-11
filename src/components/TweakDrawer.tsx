@@ -20,6 +20,7 @@ import {
   FontStyle,
   LyricRevealMode,
   LyricStageLayout,
+  LyricTextEffect,
   LyricTransitionStyle,
   SpatialEffectType,
   SpatialPlaneMotion,
@@ -173,6 +174,16 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
     { value: 'minimal_sans', label: '原版混排' },
     { value: 'ultra_light', label: '纤细现代' },
     { value: 'editorial_serif', label: '雅致宋体' },
+    { value: 'bold_modern', label: '凝练黑体' },
+    { value: 'classic_kai', label: '清雅楷体' },
+    { value: 'rounded_soft', label: '温润圆体' },
+  ];
+
+  const textEffects: Array<{ value: LyricTextEffect; label: string }> = [
+    { value: 'soft', label: '柔影' },
+    { value: 'float_shadow', label: '浮空阴影' },
+    { value: 'extrude_3d', label: '立体浮雕' },
+    { value: 'neon_glow', label: '流光辉映' },
   ];
 
   const echoModes: Array<{ value: EchoMode; label: string }> = [
@@ -464,9 +475,9 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
             )}
 
             <div className="tweak-divider" />
-            <div className="tweak-group-title">字体排版与卡点微调</div>
+            <div className="tweak-group-title">字体排版与立体阴影</div>
 
-            <div className="segmented-row">
+            <div className="segmented-row segmented-row-3grid">
               {fonts.map((f) => (
                 <button
                   key={f.value}
@@ -474,6 +485,21 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
                   onClick={() => onChange({ fontStyle: f.value })}
                 >
                   {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="tweak-group-title">字体立体与阴影质感</div>
+            <div className="segmented-row segmented-row-4">
+              {textEffects.map((te) => (
+                <button
+                  key={te.value}
+                  className={`seg-btn ${
+                    (settings.lyricTextEffect || 'soft') === te.value ? 'is-active' : ''
+                  }`}
+                  onClick={() => onChange({ lyricTextEffect: te.value })}
+                >
+                  {te.label}
                 </button>
               ))}
             </div>

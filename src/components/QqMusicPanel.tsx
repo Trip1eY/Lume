@@ -39,7 +39,7 @@ interface QqMusicPanelProps {
   active: boolean;
   qqUser: QqMusicUser | null;
   qqLikedMids: Set<string>;
-  currentTrack: Track;
+  currentTrack: Track | null;
   quality: NeteaseQuality;
   fmActive: boolean;
   fmQueue: QqMusicTrackItem[];
@@ -281,7 +281,7 @@ export const QqMusicPanel: React.FC<QqMusicPanelProps> = ({
   };
 
   const renderSongRow = (item: QqMusicTrackItem, contextList?: QqMusicTrackItem[]) => {
-    const isPlayingThis = Boolean(currentTrack.qqMid) && currentTrack.qqMid === item.mid;
+    const isPlayingThis = Boolean(currentTrack?.qqMid) && currentTrack?.qqMid === item.mid;
     const isLiked = qqLikedMids.has(item.mid);
     return (
       <div

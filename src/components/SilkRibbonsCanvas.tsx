@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { IslandStage, PaletteColors, TweakSettings } from '../types';
-import { audioEngine } from '../audio/audioEngine';
+import { useStageFrameDue } from '../utils/splashTiming';
+import { IslandStage, LyricLine, PaletteColors, TweakSettings } from '../types';
+import { audioEngine, type AudioAnalysisFrame } from '../audio/audioEngine';
+import { findActiveLyricIndex } from '../utils/lrcParser';
 import {
   buildCameraBasis,
   CameraBasis,
@@ -13,6 +15,7 @@ import {
 interface SilkRibbonsCanvasProps {
   palette: PaletteColors;
   settings: TweakSettings;
+  lyricsRef: React.RefObject<LyricLine[]>;
   islandStage: IslandStage;
   shotPlan: ShotPlan;
   cameraRef: React.MutableRefObject<CameraPose>;
@@ -283,14 +286,23 @@ interface GratingPlumeSpec {
   bandIdx: number;
 }
 
+const GRATING_SIDES = [0, 1] as const;
+const GRATING_WAVES = {
+  vocal:   { width: 0.52, speed: 1.30, opacity: 1.12 },
+  band:    { width: 1.00, speed: 1.00, opacity: 1.00 },
+  ambient: { width: 1.45, speed: 0.78, opacity: 0.62 },
+} as const;
+type GratingRippleKind = keyof typeof GRATING_WAVES;
+
 interface GratingRippleSpec {
+  kind: GratingRippleKind;
   side: 0 | 1; // 0 = left edge emitter, 1 = right edge emitter
   yFrac: number;
   radius: number; // normalized in viewport-width units (0 .. ~1.35)
   maxRadius: number;
   speed: number;
   strength: number; // 0.3..1.25 driven by live audio intensity
-  colorSlot: 0 | 1 | 3 | 4;
+  colorSlot: 0 | 1 | 3 | 4 | 5;
 }
 
 interface WaterRippleDrop {
@@ -437,15 +449,29 @@ function wrapMod(v: number, span: number): number {
   return ((v % span) + span) % span;
 }
 
+function lyricVocalWeight(lines: LyricLine[], time: number): number {
+  if (!lines.length) return 1;
+  const line = lines[findActiveLyricIndex(lines, time)];
+  if (!line) return 0.22;
+  if (!line.words?.length) return 1;
+  const inEcho = line.echoStartTime !== undefined && line.echoEndTime !== undefined &&
+    time >= line.echoStartTime && time <= line.echoEndTime;
+  const inWord = line.words.some(word =>
+    time >= word.startTime - 0.06 && time <= word.endTime + 0.10 && word.text.trim().length > 0);
+  return inEcho || inWord ? 1 : 0.3;
+}
+
 export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
   palette,
   settings,
+  lyricsRef,
   islandStage,
   shotPlan,
   cameraRef,
   stageScale,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameDue = useStageFrameDue('spatial');
   const settingsRef = useRef(settings);
   const paletteRef = useRef(palette);
   const spritesRef = useRef<EffectSprites | null>(null);
@@ -506,15 +532,28 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
     let gratingSmoothEnergy = 0;
     let gratingLeftSmooth = 0;
     let gratingRightSmooth = 0;
-    let prevLeftBand = 0;
-    let prevRightBand = 0;
-    let lastLeftRippleT = -1;
-    let lastRightRippleT = -1;
+    let gratingVoice = 0;
+    let gratingVoiceAverage = 0;
+    let sinceVocalRipple = 1;
+    let vocalArmed = true;
+    let nextVocalSide: 0 | 1 = 0;
+    const lastGratingRippleT = [-1, -1];
     let gratingRippleSeq = 0;
     const gratingRipples: GratingRippleSpec[] = [
-      { side: 0, yFrac: 0.48, radius: 0.22, maxRadius: 1.25, speed: 0.28, strength: 0.82, colorSlot: 1 },
-      { side: 1, yFrac: 0.52, radius: 0.46, maxRadius: 1.25, speed: 0.26, strength: 0.72, colorSlot: 3 },
+      { kind: 'ambient', side: 0, yFrac: 0.48, radius: 0.22, maxRadius: 1.25, speed: 0.28 * GRATING_WAVES.ambient.speed, strength: 0.82, colorSlot: 1 },
+      { kind: 'ambient', side: 1, yFrac: 0.52, radius: 0.46, maxRadius: 1.25, speed: 0.26 * GRATING_WAVES.ambient.speed, strength: 0.72, colorSlot: 3 },
     ];
+
+    const resetGratingVoice = () => {
+      gratingVoice = 0;
+      gratingVoiceAverage = 0;
+      sinceVocalRipple = 1;
+      vocalArmed = true;
+      nextVocalSide = 0;
+    };
+    audioEngine.addEventListener('play', resetGratingVoice);
+    audioEngine.addEventListener('seeking', resetGratingVoice);
+    audioEngine.addEventListener('sourcechange', resetGratingVoice);
 
     const waterSparkles = createWaterSparkles(48);
     const waterDrops: WaterRippleDrop[] = [
@@ -1108,9 +1147,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       h: number,
       dt: number,
       t: number,
-      frequency: Uint8Array,
-      energy: number,
-      beatPulse: number,
+      audio: AudioAnalysisFrame,
       dim: number,
       sprites: EffectSprites
     ) => {
@@ -1123,13 +1160,12 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const react = st.ribbonAudioReact;
       const isDark = pal.isDark;
 
-      // Sample distinct frequency bands for Left (bass/low-mid) & Right (vocal/treble) wave emitters
+      const { frequency, energy, beatPulse, isPlaying, vocalLevel } = audio;
       let leftSum = 0;
-      for (let b = 1; b <= 10; b++) leftSum += frequency[Math.min(frequency.length - 1, b)] ?? 0;
+      for (let b = 1; b <= 10; b++) leftSum += frequency[b] ?? 0;
       const leftBand = (leftSum / (10 * 255)) * Math.max(0.25, react);
-
       let rightSum = 0;
-      for (let b = 12; b <= 32; b++) rightSum += frequency[Math.min(frequency.length - 1, b)] ?? 0;
+      for (let b = 12; b <= 32; b++) rightSum += frequency[b] ?? 0;
       const rightBand = (rightSum / (21 * 255)) * Math.max(0.25, react);
 
       const smoothRate = 1 - Math.exp(-dt * 4.6);
@@ -1137,50 +1173,49 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       gratingLeftSmooth += (leftBand - gratingLeftSmooth) * smoothRate;
       gratingRightSmooth += (rightBand - gratingRightSmooth) * smoothRate;
 
-      const leftYFrac = 0.5 + Math.sin(t * 0.34) * 0.08;
-      const rightYFrac = 0.5 + Math.cos(t * 0.31) * 0.08;
-
-      // Spawn concentric ripples from Left & Right emitters based on live audio dynamics & loudness
-      const leftRise = leftBand - prevLeftBand;
-      const rightRise = rightBand - prevRightBand;
-      prevLeftBand = leftBand;
-      prevRightBand = rightBand;
-
-      const leftTrigger =
-        (leftRise > 0.048 && leftBand > 0.14 && t - lastLeftRippleT > 0.38) ||
-        (leftBand > 0.28 && t - lastLeftRippleT > 0.62) ||
-        t - lastLeftRippleT > 2.35;
-      if (leftTrigger) {
-        lastLeftRippleT = t;
-        gratingRippleSeq += 1;
-        const intensity = Math.max(0.32, Math.min(1.22, 0.36 + leftBand * 1.15 + beatPulse * 0.35 * react));
-        gratingRipples.push({
-          side: 0,
-          yFrac: leftYFrac,
-          radius: 0.015,
-          maxRadius: 1.05 + intensity * 0.34,
-          speed: (0.22 + intensity * 0.16) * Math.max(0.45, st.ribbonSpeed),
-          strength: intensity,
-          colorSlot: gratingRippleSeq % 2 === 0 ? 1 : 0,
-        });
+      // Only the accent trigger follows vocals. Sustained bands and ambient waves keep their own clocks.
+      const voiceTarget = isPlaying && react > 0 ? vocalLevel * react *
+        lyricVocalWeight(lyricsRef.current, audioEngine.element.currentTime + st.lyricOffsetMs / 1000) : 0;
+      const voiceRate = voiceTarget > gratingVoice ? 28 : 12;
+      gratingVoice += (voiceTarget - gratingVoice) * (1 - Math.exp(-dt * voiceRate));
+      gratingVoiceAverage += (gratingVoice - gratingVoiceAverage) * (1 - Math.exp(-dt * 2.6));
+      const accent = gratingVoice - gratingVoiceAverage;
+      sinceVocalRipple += dt;
+      if (accent < 0.012) vocalArmed = true;
+      const vocalOnset = voiceTarget > 0.12 && accent > 0.045 && vocalArmed && sinceVocalRipple >= 0.2;
+      const vocalSide = nextVocalSide;
+      if (vocalOnset) {
+        vocalArmed = false;
+        sinceVocalRipple = 0;
+        nextVocalSide = vocalSide === 0 ? 1 : 0;
       }
 
-      const rightTrigger =
-        (rightRise > 0.044 && rightBand > 0.13 && t - lastRightRippleT > 0.42) ||
-        (rightBand > 0.26 && t - lastRightRippleT > 0.68) ||
-        t - lastRightRippleT > 2.55;
-      if (rightTrigger) {
-        lastRightRippleT = t;
-        gratingRippleSeq += 1;
-        const intensity = Math.max(0.32, Math.min(1.22, 0.36 + rightBand * 1.25 + beatPulse * 0.28 * react));
+      const leftYFrac = 0.5 + Math.sin(t * 0.34) * 0.08;
+      const rightYFrac = 0.5 + Math.cos(t * 0.31) * 0.08;
+      for (const side of GRATING_SIDES) {
+        const left = side === 0;
+        const band = left ? leftBand : rightBand;
+        const elapsed = t - lastGratingRippleT[side];
+        let kind: GratingRippleKind;
+        if (vocalOnset && side === vocalSide) kind = 'vocal';
+        else if (band > (left ? 0.28 : 0.26) && elapsed > (left ? 0.62 : 0.68)) kind = 'band';
+        else if (elapsed > (left ? 2.35 : 2.55)) kind = 'ambient';
+        else continue;
+
+        lastGratingRippleT[side] = t;
+        gratingRippleSeq++;
+        const intensity = kind === 'vocal'
+          ? Math.min(1.22, 0.45 + gratingVoice + accent * 0.55)
+          : Math.min(1.22, 0.36 + band * (left ? 1.15 : 1.25) + beatPulse * (left ? 0.35 : 0.28) * react);
+        const alternateTint = gratingRippleSeq % 2 === 0;
         gratingRipples.push({
-          side: 1,
-          yFrac: rightYFrac,
+          kind, side,
+          yFrac: left ? leftYFrac : rightYFrac,
           radius: 0.015,
           maxRadius: 1.05 + intensity * 0.34,
-          speed: (0.21 + intensity * 0.16) * Math.max(0.45, st.ribbonSpeed),
+          speed: ((left ? 0.22 : 0.21) + intensity * 0.16) * Math.max(0.45, st.ribbonSpeed) * GRATING_WAVES[kind].speed,
           strength: intensity,
-          colorSlot: gratingRippleSeq % 2 === 0 ? 3 : 4,
+          colorSlot: kind === 'vocal' ? 5 : left ? (alternateTint ? 1 : 0) : (alternateTint ? 3 : 4),
         });
       }
 
@@ -1289,12 +1324,13 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
 
       for (const rp of gratingRipples) {
         const prog = rp.radius / rp.maxRadius;
-        const fade = Math.pow(Math.max(0, 1 - prog), 1.45) * rp.strength;
+        const profile = GRATING_WAVES[rp.kind];
+        const fade = Math.pow(Math.max(0, 1 - prog), 1.45) * rp.strength * profile.opacity;
         if (fade < 0.03) continue;
         const ox = rp.side === 0 ? 0 : fw;
         const oy = rp.yFrac * fh;
         const rPx = rp.radius * fw;
-        const bandHalf = Math.max(4.5, (7.5 + rp.strength * 6.5) * (1 - prog * 0.25));
+        const bandHalf = Math.max(4.5, (7.5 + rp.strength * 6.5) * (1 - prog * 0.25)) * profile.width;
         const rIn = Math.max(0, rPx - bandHalf);
         const rOut = rPx + bandHalf;
         const col = paletteSlots[rp.colorSlot];
@@ -1350,7 +1386,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         for (const rp of gratingRipples) {
           const distFromOrigin = rp.side === 0 ? u : 1 - u;
           const delta = distFromOrigin - rp.radius;
-          const bandW = 0.065;
+          const bandW = 0.065 * GRATING_WAVES[rp.kind].width;
           if (Math.abs(delta) < bandW) {
             const env = Math.pow(1 - rp.radius / rp.maxRadius, 1.2) * rp.strength;
             const wavePhase = Math.cos((delta / bandW) * Math.PI * 0.5);
@@ -1890,6 +1926,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         return;
       }
 
+      if (!frameDue(now, lastNow)) return;
       const dt = Math.min(0.05, (now - lastNow) / 1000);
       lastNow = now;
 
@@ -1907,7 +1944,8 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const effect = st.showRibbons ? st.spatialEffect : 'none';
 
       if (effect !== 'none' && cardDimFactor > 0.015) {
-        const { energy, frequency, beatPulse, isPlaying } = audioEngine.sample();
+        const audio = audioEngine.sample();
+        const { energy, frequency, beatPulse, isPlaying } = audio;
         const speedMul =
           (isPlaying ? 1.0 : 0.28) * st.ribbonSpeed * (1 + energy * st.ribbonAudioReact * 0.38);
         timeAcc += dt * speedMul;
@@ -1929,7 +1967,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
             drawAuroraWaveEffect(h, timeAcc, frequency, energy, beatPulse, cardDimFactor, basis);
             break;
           case 'optical_grating':
-            drawOpticalGratingEffect(w, h, dt, timeAcc, frequency, energy, beatPulse, cardDimFactor, sprites);
+            drawOpticalGratingEffect(w, h, dt, timeAcc, audio, cardDimFactor, sprites);
             break;
           case 'water_ripples':
             drawWaterRipplesEffect(w, h, dt, timeAcc, frequency, energy, beatPulse, cardDimFactor, basis, sprites);
@@ -1949,8 +1987,12 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      audioEngine.removeEventListener('play', resetGratingVoice);
+      audioEngine.removeEventListener('seeking', resetGratingVoice);
+      audioEngine.removeEventListener('sourcechange', resetGratingVoice);
     };
-  }, [cameraRef]);
+  }, [cameraRef, frameDue, lyricsRef]);
 
-  return <canvas ref={canvasRef} className="silk-ribbons-canvas" aria-hidden="true" />;
+  const fullViewport = settings.spatialEffect === 'optical_grating';
+  return <canvas ref={canvasRef} className={`silk-ribbons-canvas${fullViewport ? ' is-optical-grating' : ''}`} aria-hidden="true" />;
 };

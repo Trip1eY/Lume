@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.2';
+export const APP_VERSION = '0.6.0';
 
 export interface ChangelogEntry {
   version: string;
@@ -8,6 +8,18 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.6.0',
+    date: '2026-12-11',
+    summary: '4 秒平滑切歌、人声波纹与开场优化',
+    changes: [
+      '新增 4 秒平滑切歌，默认关闭。点亮底栏 ~ 即可开启，切歌时进度条会划过一道淡光。',
+      '流光光栅的波纹随人声起伏，修复了双侧菜单打开时光栅被截断的问题。',
+      '开场点击新增渐细圆环，改善动画收尾时的掉帧。',
+      '新增 3 款歌词字体和 4 种文字效果，优化底部声波样式。',
+      '播放队列支持清空，移除最后一首即可回到待播放画面。',
+    ],
+  },
   {
     version: '0.5.2',
     date: '2026-12-11',

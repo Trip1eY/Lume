@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: TweakSettings = {
   fontSize: 44,
   letterSpacing: 0.04,
   fontStyle: 'minimal_sans',
+  lyricTextEffect: 'soft',
   charStaggerMs: 95,
   charEnterDurationMs: 280,
   enterBlurPx: 11,
@@ -59,6 +60,7 @@ export const DEFAULT_SETTINGS: TweakSettings = {
 
   neteaseQuality: 'lossless',
   playMode: 'list_loop',
+  crossfadeEnabled: false,
 };
 
 export interface PresetItem {
