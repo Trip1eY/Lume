@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.5.1",
+  [string]$Version = "0.5.2",
   [string]$Date = (Get-Date -Format "yyyy-MM-dd")
 )
 
@@ -26,8 +26,8 @@ try {
     date = $Date
     payload = "lume-player.exe"
     notes = @(
-      "修复酷狗音乐 VIP 账号仍触发 30 秒试听的问题（补齐 v5/url 的 vip_token、vip_type 与主版 Cookie 鉴权）",
-      "支持启动时为已登录的酷狗旧会话自动静默刷新主版 VIP 凭证，无需重新扫码"
+      "新增「3D 平面」歌词显示模式（快捷键 V）：左置悬浮圆角封面与下方歌名/歌手，右置整齐排列的多行歌词与上下平滑渐隐遮罩，支持点击跳转与滚轮预览",
+      "新增 3D 平面专属「律动横移」运镜（禁用单句穿梭运镜，支持切回固定居中）：统一 3D 平面随节拍轻柔左右横移并以纯 Y 轴联动透视倾斜"
     )
   }
 

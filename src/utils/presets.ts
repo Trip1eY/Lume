@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: TweakSettings = {
   coverTitleBrackets: true,
 
   // Crisp, beat-locked per-character lyrics
+  lyricStageLayout: 'cinema',
   lyricRevealMode: 'char',
   lyricTransition: 'spatial_zoom',
   fontSize: 44,
@@ -30,6 +31,7 @@ export const DEFAULT_SETTINGS: TweakSettings = {
 
   // True 3D C2 spatial camera transitions
   cameraMode: 'spatial_warp',
+  spatialPlaneMotion: 'rhythmic_glide',
   cameraTravel: 1.05,
   cameraTilt: 1.05,
   spatialDepth: 1.2,

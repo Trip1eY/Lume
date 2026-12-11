@@ -67,6 +67,7 @@ import { APP_VERSION } from './utils/changelog';
 import { AtmosphereCanvas } from './components/AtmosphereCanvas';
 import { SilkRibbonsCanvas } from './components/SilkRibbonsCanvas';
 import { LyricStage } from './components/LyricStage';
+import { SpatialLyricPlane } from './components/SpatialLyricPlane';
 import { DynamicIslandCard } from './components/DynamicIslandCard';
 import { WaveformCanvas } from './components/WaveformCanvas';
 import { ControlDock } from './components/ControlDock';
@@ -243,6 +244,15 @@ export const App: React.FC = () => {
 
   const cameraRigRef = useRef<CinematicCameraRig>(new CinematicCameraRig());
   const cameraRef = useRef<CameraPose>({ ...INITIAL_CAMERA });
+  const planeSwayRef = useRef({
+    phase: 0,
+    smoothEnergy: 0.1,
+    smoothBeat: 0,
+    smoothX: 0,
+    smoothZ: 0,
+    smoothYaw: 0,
+    smoothPitch: 0,
+  });
   const worldLayerRef = useRef<HTMLDivElement>(null);
   const islandTiltRef = useRef<HTMLDivElement>(null);
   const mouseNormRef = useRef({ x: 0, y: 0 });
@@ -616,19 +626,21 @@ export const App: React.FC = () => {
     currentTrack.duration,
   ]);
 
+  const isSpatialPlane = settings.lyricStageLayout === 'spatial_plane';
   const effectiveIslandStage: IslandStage = manualStage !== null ? manualStage : autoIslandStage;
+  const stageIslandStage: IslandStage = isSpatialPlane ? 'hidden' : effectiveIslandStage;
 
   // Refs synced for silky 120fps physics loop
   const shotPlanRef = useRef(shotPlan);
   const linesRef = useRef(lyricLines);
   const settingsRef = useRef(settings);
-  const islandStageRef = useRef(effectiveIslandStage);
+  const islandStageRef = useRef(stageIslandStage);
   const stageScaleRef = useRef(stageScale);
   const activeIdxRef = useRef(activeLyricIndex);
   shotPlanRef.current = shotPlan;
   linesRef.current = lyricLines;
   settingsRef.current = settings;
-  islandStageRef.current = effectiveIslandStage;
+  islandStageRef.current = stageIslandStage;
   stageScaleRef.current = stageScale;
   activeIdxRef.current = activeLyricIndex;
 
@@ -1284,13 +1296,18 @@ export const App: React.FC = () => {
       const audioFrame = audioEngine.sample();
       const realSec = (now - startMs) / 1000;
 
+      const rigSettings =
+        st.lyricStageLayout === 'spatial_plane' && st.cameraMode !== 'static'
+          ? { ...st, cameraMode: 'static' as const }
+          : st;
+
       const pose = cameraRigRef.current.step(
         dt,
         shotPlanRef.current,
         linesRef.current,
         adjustedTime,
         realSec,
-        st,
+        rigSettings,
         stage,
         audioFrame.energy,
         audioFrame.beatPulse,
@@ -1301,7 +1318,64 @@ export const App: React.FC = () => {
 
       // True 3D camera transform applied to the Lyric World Layer (includes genuine Z-dolly + yaw/pitch/roll!)
       if (worldLayerRef.current) {
-        if (stage !== 'hidden') {
+        if (st.lyricStageLayout === 'spatial_plane') {
+          const sway = planeSwayRef.current;
+          const playing = !el.paused;
+          const depthFactor = 0.45 + Math.min(1.5, st.spatialDepth) * 0.55;
+          const amp = (0.38 + st.cameraTravel * 0.62) * (0.65 + Math.min(1.4, st.spatialDepth) * 0.35);
+
+          // Beat- & energy-synced C2-continuous phase integration (silky smooth, zero jitter)
+          const targetE = playing ? Math.min(1, audioFrame.energy * 1.15) : 0.04;
+          sway.smoothEnergy += (targetE - sway.smoothEnergy) * (1 - Math.exp(-5.0 * dt));
+
+          const targetB = playing ? Math.min(1, audioFrame.beatPulse * 1.25) : 0;
+          const beatRate = targetB > sway.smoothBeat ? 14.0 : 4.2;
+          sway.smoothBeat += (targetB - sway.smoothBeat) * (1 - Math.exp(-beatRate * dt));
+
+          const isGlide = st.spatialPlaneMotion !== 'static';
+          if (isGlide) {
+            const omega = playing
+              ? 0.34 + sway.smoothEnergy * 0.42 + sway.smoothBeat * 0.16
+              : 0.12;
+            sway.phase += omega * dt;
+          }
+
+          let targetX = 0;
+          let targetZ = 0;
+          let targetYaw = mouseNormRef.current.x * 1.6 * depthFactor;
+          let targetPitch = -mouseNormRef.current.y * 0.9 * depthFactor;
+
+          if (isGlide) {
+            const s = Math.sin(sway.phase);
+            // Pure Y-axis swivel coupled with horizontal glide (NO Z-axis roll):
+            // Moving left (s < 0, X < 0) => rotateY > 0 => left side closer to screen, right side further
+            // Moving right (s > 0, X > 0) => rotateY < 0 => right side closer to screen, left side further
+            targetX = s * (16 + sway.smoothEnergy * 10 + sway.smoothBeat * 4) * amp;
+            targetZ = sway.smoothBeat * 5.5 * depthFactor;
+            targetYaw =
+              -s * (5.0 + sway.smoothEnergy * 2.0 + sway.smoothBeat * 0.8) * depthFactor +
+              mouseNormRef.current.x * 1.4 * depthFactor;
+            targetPitch = -mouseNormRef.current.y * 0.8 * depthFactor;
+          }
+
+          const damp = 1 - Math.exp(-5.0 * dt);
+          sway.smoothX += (targetX - sway.smoothX) * damp;
+          sway.smoothZ += (targetZ - sway.smoothZ) * damp;
+          sway.smoothYaw += (targetYaw - sway.smoothYaw) * damp;
+          sway.smoothPitch += (targetPitch - sway.smoothPitch) * damp;
+
+          // Subtle stereo depth parallax shared with background 3D spatial effects
+          if (isGlide) {
+            cameraRef.current = {
+              ...pose,
+              x: pose.x + sway.smoothX * 0.35,
+              z: pose.z - sway.smoothZ * 0.3,
+              yaw: pose.yaw + sway.smoothYaw * 0.35,
+            };
+          }
+
+          worldLayerRef.current.style.transform = `scale(${sc.toFixed(4)}) translate3d(${sway.smoothX.toFixed(2)}px, 0px, ${sway.smoothZ.toFixed(1)}px) rotateX(${sway.smoothPitch.toFixed(3)}deg) rotateY(${sway.smoothYaw.toFixed(3)}deg)`;
+        } else if (stage !== 'hidden') {
           worldLayerRef.current.style.transform = `scale(${sc.toFixed(4)}) translate3d(0px, 0px, 0px)`;
         } else if (st.cameraMode === 'static') {
           worldLayerRef.current.style.transform = `scale(${sc.toFixed(4)}) translate3d(0px, 0px, ${(-pose.z).toFixed(1)}px) rotateX(${pose.pitch.toFixed(3)}deg) rotateY(${pose.yaw.toFixed(3)}deg)`;
@@ -1749,6 +1823,19 @@ export const App: React.FC = () => {
         togglePlay();
       } else if (e.key === 'e' || e.key === 'E') {
         cycleSpatialEffect();
+      } else if (e.key === 'v' || e.key === 'V') {
+        setSettings((prev) => {
+          const nextLayout = prev.lyricStageLayout === 'spatial_plane' ? 'cinema' : 'spatial_plane';
+          showToast(nextLayout === 'spatial_plane' ? '歌词模式：3D 平面（专属律动横移）' : '歌词模式：电影单句');
+          return nextLayout === 'spatial_plane'
+            ? {
+                ...prev,
+                lyricStageLayout: 'spatial_plane',
+                cameraMode: 'static',
+                spatialPlaneMotion: prev.spatialPlaneMotion || 'rhythmic_glide',
+              }
+            : { ...prev, lyricStageLayout: 'cinema' };
+        });
       } else if (e.key === 'c' || e.key === 'C') {
         handleToggleIslandButton();
       } else if (e.key === 't' || e.key === 'T') {
@@ -1904,7 +1991,7 @@ export const App: React.FC = () => {
         <SilkRibbonsCanvas
           palette={palette}
           settings={settings}
-          islandStage={effectiveIslandStage}
+          islandStage={stageIslandStage}
           shotPlan={shotPlan}
           cameraRef={cameraRef}
           stageScale={stageScale}
@@ -1912,7 +1999,7 @@ export const App: React.FC = () => {
 
         {/* Layer 4: 3D Dynamic Island 3-Stage Morphing Album Cover Card */}
         <DynamicIslandCard
-          stage={effectiveIslandStage}
+          stage={stageIslandStage}
           track={currentTrack}
           settings={settings}
           palette={palette}
@@ -1924,20 +2011,34 @@ export const App: React.FC = () => {
           }}
         />
 
-        {/* Layer 5: Silky 120fps Beat-Locked 3D Lyrics (Char / Karaoke / Line + 5 Enter/Exit Styles) */}
-        <LyricStage
-          lines={lyricLines}
-          activeIndex={activeLyricIndex}
-          currentTime={currentTime}
-          audioTimeRef={audioTimeRef}
-          isPlaying={isPlaying}
-          settings={settings}
-          palette={palette}
-          islandStage={effectiveIslandStage}
-          track={currentTrack}
-          shotPlan={shotPlan}
-          worldLayerRef={worldLayerRef}
-        />
+        {/* Layer 5: 3D Spatial Lyric Plane OR Silky 120fps Beat-Locked Cinema Lyrics */}
+        {isSpatialPlane ? (
+          <SpatialLyricPlane
+            lines={lyricLines}
+            activeIndex={activeLyricIndex}
+            audioTimeRef={audioTimeRef}
+            isPlaying={isPlaying}
+            settings={settings}
+            palette={palette}
+            track={currentTrack}
+            worldLayerRef={worldLayerRef}
+            onSeek={handleSeek}
+          />
+        ) : (
+          <LyricStage
+            lines={lyricLines}
+            activeIndex={activeLyricIndex}
+            currentTime={currentTime}
+            audioTimeRef={audioTimeRef}
+            isPlaying={isPlaying}
+            settings={settings}
+            palette={palette}
+            islandStage={stageIslandStage}
+            track={currentTrack}
+            shotPlan={shotPlan}
+            worldLayerRef={worldLayerRef}
+          />
+        )}
 
         {/* Layer 6: Bottom Phosphor-Trail Precision Acoustic Oscilloscope */}
         <WaveformCanvas palette={palette} settings={settings} stageScale={stageScale} />
@@ -1952,7 +2053,7 @@ export const App: React.FC = () => {
         duration={duration}
         volume={volume}
         playMode={settings.playMode}
-        islandStage={effectiveIslandStage}
+        islandStage={stageIslandStage}
         track={currentTrack}
         playlistOpen={playlistOpen}
         tweakOpen={tweakOpen}

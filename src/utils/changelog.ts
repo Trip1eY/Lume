@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '0.5.2';
 
 export interface ChangelogEntry {
   version: string;
@@ -8,6 +8,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.2',
+    date: '2026-12-11',
+    summary: '新增「3D 平面」歌词显示模式与专属 Y 轴律动横移运镜',
+    changes: [
+      '新增「3D 平面」歌词显示模式（微调工坊顶栏切换或快捷键 V）：左侧圆角专辑封面悬浮展示并将歌名/音质徽章与歌手置于封面下方，右侧多行歌词左对齐整齐排列并附上下平滑透明度渐隐遮罩',
+      '支持 120fps 丝滑阻尼滚动、逐字流光 / 整句高亮切换、点击任意歌词精准跳转以及鼠标滚轮临时预览',
+      '新增 3D 平面专属运镜「律动横移」（同时禁用不适配的单句穿梭运镜，可切换为「固定居中」）：整个共面 3D 舞台随音乐节拍与能量轻柔左右横移，并以纯 Y 轴为转轴联动近远景深倾斜',
+    ],
+  },
   {
     version: '0.5.1',
     date: '2026-12-10',

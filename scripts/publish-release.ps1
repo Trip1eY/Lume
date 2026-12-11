@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.5.1",
+  [string]$Version = "0.5.2",
   [string]$Owner = "Trip1eY",
   [string]$Repo = "Lume"
 )

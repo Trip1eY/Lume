@@ -203,6 +203,10 @@ export type EchoMode = 'smart' | 'explicit' | 'always' | 'off';
 
 export type LyricRevealMode = 'char' | 'karaoke' | 'line';
 
+export type LyricStageLayout = 'cinema' | 'spatial_plane';
+
+export type SpatialPlaneMotion = 'rhythmic_glide' | 'static';
+
 export type LyricTransitionStyle =
   | 'mist_rise'
   | 'spatial_zoom'
@@ -228,7 +232,8 @@ export interface TweakSettings {
   morphSpeed: number;
   coverTitleBrackets: boolean;
 
-  // Lyrics Typography, Reveal Mode & Enter/Exit Transitions
+  // Lyrics Typography, Stage Layout, Reveal Mode & Enter/Exit Transitions
+  lyricStageLayout: LyricStageLayout;
   lyricRevealMode: LyricRevealMode;
   lyricTransition: LyricTransitionStyle;
   fontSize: number;
@@ -251,6 +256,7 @@ export interface TweakSettings {
 
   // True 3D Line-Guided Virtual Camera Motion & Spatial Depth
   cameraMode: CameraMode;
+  spatialPlaneMotion: SpatialPlaneMotion;
   cameraTravel: number;
   cameraTilt: number;
   spatialDepth: number;

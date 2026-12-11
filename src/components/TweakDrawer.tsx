@@ -19,8 +19,10 @@ import {
   EchoMode,
   FontStyle,
   LyricRevealMode,
+  LyricStageLayout,
   LyricTransitionStyle,
   SpatialEffectType,
+  SpatialPlaneMotion,
   ThemeMode,
   TweakSettings,
   WaveformStyle,
@@ -131,6 +133,28 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
     { value: 'obsidian', label: '曜石暗夜', swatch: 'linear-gradient(135deg, #1b3f4d, #0a0c0f)' },
   ];
 
+  const stageLayouts: Array<{ value: LyricStageLayout; label: string }> = [
+    { value: 'cinema', label: '电影单句' },
+    { value: 'spatial_plane', label: '3D 平面' },
+  ];
+
+  const spatialPlaneMotions: Array<{ value: SpatialPlaneMotion; label: string }> = [
+    { value: 'rhythmic_glide', label: '律动横移' },
+    { value: 'static', label: '固定居中' },
+  ];
+
+  const handleSelectStageLayout = (layout: LyricStageLayout) => {
+    if (layout === 'spatial_plane') {
+      onChange({
+        lyricStageLayout: 'spatial_plane',
+        cameraMode: 'static',
+        spatialPlaneMotion: 'rhythmic_glide',
+      });
+    } else {
+      onChange({ lyricStageLayout: 'cinema' });
+    }
+  };
+
   const revealModes: Array<{ value: LyricRevealMode; label: string }> = [
     { value: 'char', label: '逐字卡点' },
     { value: 'karaoke', label: '逐字流光' },
@@ -225,7 +249,13 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
             <button
               key={p.id}
               className={`preset-pill ${isMatch ? 'is-active' : ''}`}
-              onClick={() => onChange(p.patch)}
+              onClick={() =>
+                onChange(
+                  settings.lyricStageLayout === 'spatial_plane'
+                    ? { ...p.patch, cameraMode: 'static' }
+                    : p.patch
+                )
+              }
               title={p.desc}
             >
               {p.name}
@@ -329,66 +359,107 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
 
         {tab === 'lyrics' && (
           <div className="tweak-section">
-            <div className="tweak-group-title">歌词弹出方式（逐字 / 整段）</div>
-            <div className="segmented-row">
-              {revealModes.map((rm) => (
+            <div className="tweak-group-title">歌词显示模式（快捷键 V 切换）</div>
+            <div className="segmented-row segmented-row-2">
+              {stageLayouts.map((sl) => (
                 <button
-                  key={rm.value}
-                  className={`seg-btn ${settings.lyricRevealMode === rm.value ? 'is-active' : ''}`}
-                  onClick={() => onChange({ lyricRevealMode: rm.value })}
+                  key={sl.value}
+                  className={`seg-btn ${settings.lyricStageLayout === sl.value ? 'is-active' : ''}`}
+                  onClick={() => handleSelectStageLayout(sl.value)}
                 >
-                  {rm.label}
+                  {sl.label}
                 </button>
               ))}
             </div>
-
-            <div className="tweak-group-title">渐入渐出方式</div>
-            <div className="segmented-row segmented-row-3grid">
-              {transitions.map((tr) => (
-                <button
-                  key={tr.value}
-                  className={`seg-btn ${settings.lyricTransition === tr.value ? 'is-active' : ''}`}
-                  onClick={() => onChange({ lyricTransition: tr.value })}
-                >
-                  {tr.label}
-                </button>
-              ))}
-            </div>
+            {settings.lyricStageLayout === 'spatial_plane' && (
+              <div className="tweak-inline-hint">
+                已启用 3D 平面专属「律动横移」运镜（可在空间特效页切回固定居中）· 点击任意歌词可跳转，滚轮可预览
+              </div>
+            )}
 
             <div className="tweak-divider" />
-            <div className="tweak-group-title">背景飘影回声（末尾括号 / 拉长音 / 叠词）</div>
-            <div className="segmented-row segmented-row-4">
-              {echoModes.map((em) => (
-                <button
-                  key={em.value}
-                  className={`seg-btn ${settings.echoMode === em.value ? 'is-active' : ''}`}
-                  onClick={() => onChange({ echoMode: em.value })}
-                >
-                  {em.label}
-                </button>
-              ))}
-            </div>
-
-            {settings.echoMode !== 'off' && (
+            {settings.lyricStageLayout === 'spatial_plane' ? (
               <>
-                <SliderRow
-                  label="回声不透明度"
-                  value={settings.echoOpacity}
-                  min={0.08}
-                  max={0.45}
-                  step={0.02}
-                  format={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(v) => onChange({ echoOpacity: v })}
-                />
-                <SliderRow
-                  label="回声放大比例"
-                  value={settings.echoScale}
-                  min={1.15}
-                  max={2.05}
-                  step={0.05}
-                  format={(v) => `${v.toFixed(2)}x`}
-                  onChange={(v) => onChange({ echoScale: v })}
-                />
+                <div className="tweak-group-title">当前句高亮方式</div>
+                <div className="segmented-row segmented-row-2">
+                  <button
+                    className={`seg-btn ${settings.lyricRevealMode !== 'line' ? 'is-active' : ''}`}
+                    onClick={() => onChange({ lyricRevealMode: 'karaoke' })}
+                  >
+                    逐字流光
+                  </button>
+                  <button
+                    className={`seg-btn ${settings.lyricRevealMode === 'line' ? 'is-active' : ''}`}
+                    onClick={() => onChange({ lyricRevealMode: 'line' })}
+                  >
+                    整句高亮
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="tweak-group-title">歌词弹出方式（逐字 / 整段）</div>
+                <div className="segmented-row">
+                  {revealModes.map((rm) => (
+                    <button
+                      key={rm.value}
+                      className={`seg-btn ${settings.lyricRevealMode === rm.value ? 'is-active' : ''}`}
+                      onClick={() => onChange({ lyricRevealMode: rm.value })}
+                    >
+                      {rm.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="tweak-group-title">渐入渐出方式</div>
+                <div className="segmented-row segmented-row-3grid">
+                  {transitions.map((tr) => (
+                    <button
+                      key={tr.value}
+                      className={`seg-btn ${settings.lyricTransition === tr.value ? 'is-active' : ''}`}
+                      onClick={() => onChange({ lyricTransition: tr.value })}
+                    >
+                      {tr.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="tweak-divider" />
+                <div className="tweak-group-title">背景飘影回声（末尾括号 / 拉长音 / 叠词）</div>
+                <div className="segmented-row segmented-row-4">
+                  {echoModes.map((em) => (
+                    <button
+                      key={em.value}
+                      className={`seg-btn ${settings.echoMode === em.value ? 'is-active' : ''}`}
+                      onClick={() => onChange({ echoMode: em.value })}
+                    >
+                      {em.label}
+                    </button>
+                  ))}
+                </div>
+
+                {settings.echoMode !== 'off' && (
+                  <>
+                    <SliderRow
+                      label="回声不透明度"
+                      value={settings.echoOpacity}
+                      min={0.08}
+                      max={0.45}
+                      step={0.02}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => onChange({ echoOpacity: v })}
+                    />
+                    <SliderRow
+                      label="回声放大比例"
+                      value={settings.echoScale}
+                      min={1.15}
+                      max={2.05}
+                      step={0.05}
+                      format={(v) => `${v.toFixed(2)}x`}
+                      onChange={(v) => onChange({ echoScale: v })}
+                    />
+                  </>
+                )}
               </>
             )}
 
@@ -416,42 +487,46 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
               unit="px"
               onChange={(v) => onChange({ fontSize: v })}
             />
-            <SliderRow
-              label="逐字延迟间隔（无逐字时间戳时）"
-              value={settings.charStaggerMs}
-              min={40}
-              max={220}
-              step={5}
-              unit="ms"
-              onChange={(v) => onChange({ charStaggerMs: v })}
-            />
-            <SliderRow
-              label="单字/整段入场时长"
-              value={settings.charEnterDurationMs}
-              min={160}
-              max={900}
-              step={20}
-              unit="ms"
-              onChange={(v) => onChange({ charEnterDurationMs: v })}
-            />
-            <SliderRow
-              label="入场模糊强度"
-              value={settings.enterBlurPx}
-              min={0}
-              max={24}
-              step={1}
-              unit="px"
-              onChange={(v) => onChange({ enterBlurPx: v })}
-            />
-            <SliderRow
-              label="入场微上浮位移"
-              value={settings.enterLiftPx}
-              min={0}
-              max={24}
-              step={1}
-              unit="px"
-              onChange={(v) => onChange({ enterLiftPx: v })}
-            />
+            {settings.lyricStageLayout !== 'spatial_plane' && (
+              <>
+                <SliderRow
+                  label="逐字延迟间隔（无逐字时间戳时）"
+                  value={settings.charStaggerMs}
+                  min={40}
+                  max={220}
+                  step={5}
+                  unit="ms"
+                  onChange={(v) => onChange({ charStaggerMs: v })}
+                />
+                <SliderRow
+                  label="单字/整段入场时长"
+                  value={settings.charEnterDurationMs}
+                  min={160}
+                  max={900}
+                  step={20}
+                  unit="ms"
+                  onChange={(v) => onChange({ charEnterDurationMs: v })}
+                />
+                <SliderRow
+                  label="入场模糊强度"
+                  value={settings.enterBlurPx}
+                  min={0}
+                  max={24}
+                  step={1}
+                  unit="px"
+                  onChange={(v) => onChange({ enterBlurPx: v })}
+                />
+                <SliderRow
+                  label="入场微上浮位移"
+                  value={settings.enterLiftPx}
+                  min={0}
+                  max={24}
+                  step={1}
+                  unit="px"
+                  onChange={(v) => onChange({ enterLiftPx: v })}
+                />
+              </>
+            )}
             <SliderRow
               label="歌词时间轴微调"
               value={settings.lyricOffsetMs}
@@ -466,6 +541,20 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
 
         {tab === 'visuals' && (
           <div className="tweak-section">
+            <div className="tweak-group-title">歌词舞台模式（快捷键 V 切换）</div>
+            <div className="segmented-row segmented-row-2">
+              {stageLayouts.map((sl) => (
+                <button
+                  key={sl.value}
+                  className={`seg-btn ${settings.lyricStageLayout === sl.value ? 'is-active' : ''}`}
+                  onClick={() => handleSelectStageLayout(sl.value)}
+                >
+                  {sl.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="tweak-divider" />
             <div className="tweak-group-title">3D 空间背景特效（快捷键 E 切换）</div>
             <div className="segmented-row segmented-row-3grid">
               {spatialEffects.map((ef) => (
@@ -489,56 +578,110 @@ export const TweakDrawer: React.FC<TweakDrawerProps> = ({
             </div>
 
             <div className="tweak-divider" />
-            <div className="tweak-group-title">真 3D 运镜与空间纵深</div>
-            <div className="segmented-row segmented-row-4">
-              {cameraModes.map((cm) => (
-                <button
-                  key={cm.value}
-                  className={`seg-btn ${settings.cameraMode === cm.value ? 'is-active' : ''}`}
-                  onClick={() => onChange({ cameraMode: cm.value })}
-                >
-                  {cm.label}
-                </button>
-              ))}
-            </div>
-
-            <SliderRow
-              label="3D 空间纵深（透视与视差）"
-              value={settings.spatialDepth}
-              min={0}
-              max={1.8}
-              step={0.05}
-              format={(v) => `${Math.round(v * 100)}%`}
-              onChange={(v) => onChange({ spatialDepth: v })}
-            />
-
-            {settings.cameraMode !== 'static' && (
+            {settings.lyricStageLayout === 'spatial_plane' ? (
               <>
+                <div className="tweak-group-title">3D 平面专属运镜（已禁用单句穿梭运镜）</div>
+                <div className="segmented-row segmented-row-2">
+                  {spatialPlaneMotions.map((pm) => (
+                    <button
+                      key={pm.value}
+                      className={`seg-btn ${
+                        (settings.spatialPlaneMotion || 'rhythmic_glide') === pm.value
+                          ? 'is-active'
+                          : ''
+                      }`}
+                      onClick={() =>
+                        onChange({ spatialPlaneMotion: pm.value, cameraMode: 'static' })
+                      }
+                    >
+                      {pm.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="tweak-inline-hint">
+                  {(settings.spatialPlaneMotion || 'rhythmic_glide') === 'rhythmic_glide'
+                    ? '整个 3D 平面保持微倾姿态，随音乐节拍与律动向左右轻柔横移'
+                    : '平面静止居中，仅保留细微鼠标空间视差'}
+                </div>
+
                 <SliderRow
-                  label="运镜移动幅度"
-                  value={settings.cameraTravel}
-                  min={0.3}
-                  max={1.7}
-                  step={0.05}
-                  format={(v) => `${v.toFixed(2)}x`}
-                  onChange={(v) => onChange({ cameraTravel: v })}
-                />
-                <SliderRow
-                  label="跟随曲线倾角"
-                  value={settings.cameraTilt}
+                  label="3D 空间纵深（倾斜与透视）"
+                  value={settings.spatialDepth}
                   min={0}
                   max={1.8}
-                  step={0.1}
-                  format={(v) => `${v.toFixed(1)}x`}
-                  onChange={(v) => onChange({ cameraTilt: v })}
+                  step={0.05}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => onChange({ spatialDepth: v })}
                 />
-                <button
-                  className="action-btn-ghost full-width-btn"
-                  onClick={() => onChange({ cameraSeed: Math.floor(Math.random() * 9999) + 1 })}
-                >
-                  <Shuffle size={12.5} />
-                  <span>重新随机 3D 运镜轨迹</span>
-                </button>
+
+                {(settings.spatialPlaneMotion || 'rhythmic_glide') === 'rhythmic_glide' && (
+                  <SliderRow
+                    label="左右律动横移幅度"
+                    value={settings.cameraTravel}
+                    min={0.3}
+                    max={1.7}
+                    step={0.05}
+                    format={(v) => `${v.toFixed(2)}x`}
+                    onChange={(v) => onChange({ cameraTravel: v })}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <div className="tweak-group-title">真 3D 运镜与空间纵深</div>
+                <div className="segmented-row segmented-row-4">
+                  {cameraModes.map((cm) => (
+                    <button
+                      key={cm.value}
+                      className={`seg-btn ${settings.cameraMode === cm.value ? 'is-active' : ''}`}
+                      onClick={() => onChange({ cameraMode: cm.value })}
+                    >
+                      {cm.label}
+                    </button>
+                  ))}
+                </div>
+
+                <SliderRow
+                  label="3D 空间纵深（透视与视差）"
+                  value={settings.spatialDepth}
+                  min={0}
+                  max={1.8}
+                  step={0.05}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => onChange({ spatialDepth: v })}
+                />
+
+                {settings.cameraMode !== 'static' && (
+                  <>
+                    <SliderRow
+                      label="运镜移动幅度"
+                      value={settings.cameraTravel}
+                      min={0.3}
+                      max={1.7}
+                      step={0.05}
+                      format={(v) => `${v.toFixed(2)}x`}
+                      onChange={(v) => onChange({ cameraTravel: v })}
+                    />
+                    <SliderRow
+                      label="跟随曲线倾角"
+                      value={settings.cameraTilt}
+                      min={0}
+                      max={1.8}
+                      step={0.1}
+                      format={(v) => `${v.toFixed(1)}x`}
+                      onChange={(v) => onChange({ cameraTilt: v })}
+                    />
+                    <button
+                      className="action-btn-ghost full-width-btn"
+                      onClick={() =>
+                        onChange({ cameraSeed: Math.floor(Math.random() * 9999) + 1 })
+                      }
+                    >
+                      <Shuffle size={12.5} />
+                      <span>重新随机 3D 运镜轨迹</span>
+                    </button>
+                  </>
+                )}
               </>
             )}
 

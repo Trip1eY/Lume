@@ -2888,3 +2888,397 @@ body,
 .seg-btn-span3 {
   grid-column: span 3;
 }
+
+/* =========================================================
+   3D Spatial Lyric Plane Mode (Album Left + Masked Lyrics Right)
+   ========================================================= */
+.spatial-plane-root {
+  --sp-active-unsung: rgba(20, 24, 30, 0.74);
+  --sp-line-near1: rgba(22, 26, 34, 0.56);
+  --sp-line-near2: rgba(22, 26, 34, 0.4);
+  --sp-line-far: rgba(22, 26, 34, 0.25);
+  --sp-line-hover-bg: rgba(20, 26, 34, 0.045);
+  --sp-title-color: rgba(18, 22, 28, 0.94);
+  --sp-artist-color: rgba(22, 28, 36, 0.6);
+
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    calc(46px * var(--stage-scale, 1))
+    calc(42px * var(--stage-scale, 1))
+    calc(132px * var(--stage-scale, 1));
+  overflow: hidden;
+  pointer-events: none;
+  perspective: 1480px;
+  perspective-origin: 50% 48%;
+}
+
+.spatial-plane-root.is-dark {
+  --sp-active-unsung: rgba(244, 248, 255, 0.9);
+  --sp-line-near1: rgba(232, 240, 250, 0.64);
+  --sp-line-near2: rgba(224, 234, 246, 0.44);
+  --sp-line-far: rgba(214, 226, 242, 0.28);
+  --sp-line-hover-bg: rgba(255, 255, 255, 0.055);
+  --sp-title-color: rgba(246, 249, 255, 0.96);
+  --sp-artist-color: rgba(226, 234, 246, 0.66);
+}
+
+.spatial-plane-world {
+  position: relative;
+  width: min(820px, 84vw);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 56px;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+/* Left 3D Monolith: Album Cover + Title & Artist Below (coplanar on unified 3D plane) */
+.spatial-plane-left {
+  width: 266px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  transform-style: preserve-3d;
+  transform: translateZ(calc(16px * var(--plane-depth, 1)));
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.spatial-plane-cover-wrap {
+  position: relative;
+  width: 266px;
+  height: 266px;
+  transform-style: preserve-3d;
+  pointer-events: auto;
+}
+
+.spatial-plane-cover-glow {
+  position: absolute;
+  inset: 14px;
+  border-radius: 26px;
+  background: var(--sp-cover-glow, rgba(96, 200, 220, 0.28));
+  filter: blur(36px);
+  transform: translate3d(-6px, 16px, -28px) scale(1.04);
+  opacity: 0.82;
+  pointer-events: none;
+}
+
+.spatial-plane-cover-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 26px;
+  overflow: hidden;
+  isolation: isolate;
+  background: transparent;
+  box-shadow:
+    0 24px 54px rgba(14, 20, 28, 0.18),
+    0 8px 18px rgba(14, 20, 28, 0.1);
+  transition:
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 520ms ease;
+}
+
+.spatial-plane-root.is-dark .spatial-plane-cover-frame {
+  background: transparent;
+  box-shadow:
+    0 28px 62px rgba(0, 0, 0, 0.48),
+    0 10px 24px rgba(0, 0, 0, 0.3);
+}
+
+.spatial-plane-cover-frame.is-playing {
+  transform: translateZ(4px);
+}
+
+.spatial-plane-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: 26px;
+  clip-path: inset(0 round 26px);
+  transform: scale(1.035);
+  user-select: none;
+}
+
+.spatial-plane-cover-fallback {
+  width: 100%;
+  height: 100%;
+  border-radius: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.spatial-plane-cover-mono {
+  position: absolute;
+  bottom: 18px;
+  right: 22px;
+  font-size: 36px;
+  font-weight: 300;
+  letter-spacing: 0.08em;
+  opacity: 0.46;
+}
+
+.spatial-plane-cover-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 26px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+  pointer-events: none;
+}
+
+.spatial-plane-root.is-dark .spatial-plane-cover-sheen {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+}
+
+.spatial-plane-meta {
+  width: 266px;
+  margin-top: 18px;
+  text-align: left;
+  transform: translateZ(12px);
+  pointer-events: auto;
+}
+
+.spatial-plane-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.spatial-plane-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.32;
+  letter-spacing: 0.02em;
+  color: var(--sp-title-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.spatial-plane-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--sp-accent);
+  border: 1px solid var(--sp-badge-border);
+  background: var(--sp-badge-bg);
+}
+
+.spatial-plane-artist {
+  margin-top: 5px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0.03em;
+  color: var(--sp-artist-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spatial-plane-album {
+  opacity: 0.72;
+}
+
+/* Right 3D Lyric Plane: Coplanar Neatly Aligned + Top/Bottom Opacity Fade Mask */
+.spatial-plane-right {
+  flex: 1;
+  min-width: 0;
+  max-width: 498px;
+  height: 382px;
+  position: relative;
+  transform-origin: left center;
+  transform: translateZ(calc(6px * var(--plane-depth, 1)));
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.spatial-plane-mask {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: auto;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.22) 7%,
+    rgba(0, 0, 0, 0.84) 16%,
+    #000 25%,
+    #000 73%,
+    rgba(0, 0, 0, 0.84) 83%,
+    rgba(0, 0, 0, 0.2) 93%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.22) 7%,
+    rgba(0, 0, 0, 0.84) 16%,
+    #000 25%,
+    #000 73%,
+    rgba(0, 0, 0, 0.84) 83%,
+    rgba(0, 0, 0, 0.2) 93%,
+    transparent 100%
+  );
+}
+
+.spatial-plane-track {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 20px 8px 64px 4px;
+  will-change: transform;
+}
+
+.spatial-plane-line {
+  width: fit-content;
+  max-width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 7px 12px 7px 4px;
+  margin: 0;
+  border-radius: 9px;
+  text-align: left;
+  line-height: 1.5;
+  cursor: pointer;
+  pointer-events: auto;
+  font-family: inherit;
+  transform-origin: left center;
+  color: var(--sp-line-far);
+  transition:
+    color 320ms ease,
+    opacity 320ms ease,
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
+}
+
+.spatial-plane-line:hover {
+  color: var(--sp-active-unsung);
+}
+
+.spatial-plane-line:focus-visible {
+  background: var(--sp-line-hover-bg);
+}
+
+.spatial-plane-line.is-near-1 {
+  color: var(--sp-line-near1);
+}
+
+.spatial-plane-line.is-near-2 {
+  color: var(--sp-line-near2);
+}
+
+.spatial-plane-line.is-far {
+  color: var(--sp-line-far);
+}
+
+.spatial-plane-line.is-active {
+  color: var(--sp-active-unsung);
+  transform: scale(1.035);
+}
+
+.spatial-plane-line-whole-active {
+  color: var(--sp-accent);
+  text-shadow: 0 0 18px var(--sp-accent-glow);
+}
+
+.spatial-plane-active-tokens {
+  display: inline;
+  white-space: pre-wrap;
+}
+
+.spatial-plane-token {
+  --w-fill: 0%;
+  display: inline;
+  padding: 2px 0;
+  margin: -2px 0;
+  background-image: linear-gradient(
+    90deg,
+    var(--sp-accent) 0%,
+    var(--sp-accent) var(--w-fill),
+    var(--sp-active-unsung) calc(var(--w-fill) + 10%),
+    var(--sp-active-unsung) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.spatial-plane-token.is-lit {
+  filter: drop-shadow(0 0 10px var(--sp-accent-glow));
+}
+
+.spatial-plane-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  padding-left: 10px;
+}
+
+.spatial-plane-empty-title {
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--sp-title-color);
+  opacity: 0.78;
+}
+
+.spatial-plane-empty-sub {
+  margin-top: 8px;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: var(--sp-artist-color);
+}
+
+/* Compact refinement when drawers reduce viewport width */
+.stage-viewport.has-right-drawer .spatial-plane-world,
+.stage-viewport.has-left-drawer .spatial-plane-world {
+  gap: 38px;
+}
+
+.stage-viewport.has-right-drawer .spatial-plane-left,
+.stage-viewport.has-right-drawer .spatial-plane-cover-wrap,
+.stage-viewport.has-right-drawer .spatial-plane-meta,
+.stage-viewport.has-left-drawer .spatial-plane-left,
+.stage-viewport.has-left-drawer .spatial-plane-cover-wrap,
+.stage-viewport.has-left-drawer .spatial-plane-meta {
+  width: 228px;
+}
+
+.stage-viewport.has-right-drawer .spatial-plane-cover-wrap,
+.stage-viewport.has-left-drawer .spatial-plane-cover-wrap {
+  height: 228px;
+}
+
+.tweak-inline-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: 0.62;
+  margin-top: 2px;
+}
