@@ -1,6 +1,6 @@
 [package]
 name = "lume-player"
-version = "0.7.0"
+version = "1.0.0"
 description = "Lume — Minimalist High-End Lyric Music Player"
 authors = ["Lume"]
 edition = "2021"
