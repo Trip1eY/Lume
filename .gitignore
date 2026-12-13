@@ -13,10 +13,15 @@ release/
 *.exe
 *.msi
 *.zip
+*.gguf
+*.onnx
+*.tar.gz
+*.ncm
 
 # Local user sessions, secrets & logs
 .env
 .env.*
+.codex/
 *session*.json
 *device*.json
 *.log

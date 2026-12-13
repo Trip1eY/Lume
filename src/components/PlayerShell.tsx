@@ -6,21 +6,23 @@ import { BrandHero } from './BrandHero';
 interface PlayerShellProps extends Omit<ComponentPropsWithoutRef<'main'>, 'onMouseDown'> {
   palette: PaletteColors;
   canHideControls: boolean;
+  skipIntro?: boolean;
   onPlayerKeyDown: (event: KeyboardEvent) => void;
 }
 
 export function PlayerShell({
   palette,
   canHideControls,
+  skipIntro = false,
   onPlayerKeyDown,
   onMouseMove,
   children,
   ...mainProps
 }: PlayerShellProps) {
-  const [phase, setPhase] = useState<'showing' | 'exiting' | 'done'>('showing');
+  const [phase, setPhase] = useState<'showing' | 'exiting' | 'done'>(skipIntro ? 'done' : 'showing');
   const [uiActive, setUiActive] = useState(true);
   const idleTimer = useRef<number | undefined>(undefined);
-  const splashStart = useRef<number | null>(null);
+  const splashStart = useRef<number | null>(skipIntro ? -Infinity : null);
 
   const enter = useCallback(() => {
     if (splashStart.current !== null) return;
@@ -42,7 +44,16 @@ export function PlayerShell({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const tag = (event.target as HTMLElement | null)?.tagName;
-      if (event.defaultPrevented || tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (!event.defaultPrevented && event.key === 'Escape') {
+        onPlayerKeyDown(event);
+        return;
+      }
+      // After scrubbing, E still cycles the scene. Leave range navigation
+      // (arrows/Home/End) and all text inputs to the browser.
+      const cycleFromScrubber = event.target instanceof HTMLInputElement &&
+        event.target.classList.contains('dock-scrubber-input') && event.key.toLowerCase() === 'e' &&
+        !event.ctrlKey && !event.altKey && !event.metaKey;
+      if (event.defaultPrevented || (tag === 'INPUT' && !cycleFromScrubber) || tag === 'TEXTAREA') return;
       if (phase === 'showing') {
         if (event.code === 'Space' || event.code === 'Enter') {
           event.preventDefault();

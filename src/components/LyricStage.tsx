@@ -7,9 +7,11 @@ import {
   Track,
   TweakSettings,
 } from '../types';
-import { deriveAutoTailEcho, detectSmartEcho } from '../utils/lrcParser';
+import { detectSmartEcho } from '../utils/lrcParser';
+import { groupEnglishWords } from '../utils/lyricWords';
 import { ShotPlan } from '../utils/cameraChoreography';
 import { audioEngine } from '../audio/audioEngine';
+import { untimedCharStep } from '../audio/lyricTiming';
 import {
   resolveLyricFontFamily,
   resolveLyricFontWeight,
@@ -18,6 +20,7 @@ import {
 
 interface LyricStageProps {
   lines: LyricLine[];
+  hasLocalTiming: boolean;
   activeIndex: number;
   currentTime: number;
   audioTimeRef: React.MutableRefObject<number>;
@@ -38,7 +41,7 @@ interface CharUnit {
 
 const IS_LATIN_LINE_RE = /^[a-zA-Z0-9\s,'".!?()-]+$/;
 
-function splitLineToChars(line: LyricLine, staggerSec: number): CharUnit[] {
+function splitLineToChars(line: LyricLine, staggerSec: number, hasLocalTiming: boolean): CharUnit[] {
   if (line.words && line.words.length > 0) {
     const units: CharUnit[] = [];
     for (const w of line.words) {
@@ -59,8 +62,6 @@ function splitLineToChars(line: LyricLine, staggerSec: number): CharUnit[] {
 
   const isLatin = IS_LATIN_LINE_RE.test(line.text.trim());
   const chars = Array.from(line.text);
-  const lineDur = Math.max(0.65, line.endTime - line.startTime);
-  const sungWindow = Math.min(lineDur * 0.78, Math.max(0.45, lineDur - 0.35));
 
   const weights = chars.map((ch) => {
     if (/[，。,.!?;:、]/.test(ch)) return 1.85;
@@ -68,12 +69,11 @@ function splitLineToChars(line: LyricLine, staggerSec: number): CharUnit[] {
     return isLatin ? 0.52 : 1.0;
   });
   const totalWeight = Math.max(1, weights.reduce((a, b) => a + b, 0));
-  const rawTotal = totalWeight * staggerSec;
-  const scale = rawTotal > sungWindow ? sungWindow / rawTotal : 1.0;
+  const step = untimedCharStep(line, totalWeight, staggerSec, hasLocalTiming);
 
   let cursor = line.startTime;
   return chars.map((ch, idx) => {
-    const dur = Math.max(0.045, weights[idx] * staggerSec * scale);
+    const dur = Math.max(0.045, weights[idx] * step);
     const u: CharUnit = { text: ch, startTime: cursor, endTime: cursor + dur };
     cursor += dur;
     return u;
@@ -276,6 +276,7 @@ function computeExitStyle(
 
 export const LyricStage: React.FC<LyricStageProps> = ({
   lines,
+  hasLocalTiming,
   activeIndex,
   currentTime,
   audioTimeRef,
@@ -296,44 +297,14 @@ export const LyricStage: React.FC<LyricStageProps> = ({
 
     const makeEntry = (idx: number, mode: 'active' | 'exiting'): EntryModel => {
       const line = lines[idx];
-      const chars = splitLineToChars(line, staggerSec);
+      const chars = groupEnglishWords(splitLineToChars(line, staggerSec, hasLocalTiming), line.words);
       const isLatin = IS_LATIN_LINE_RE.test(line.text.trim());
       const wp = shotPlan.waypoints[idx];
 
-      let resolvedEcho = '';
-      let echoStart = line.startTime;
-      let echoEnd = line.endTime;
-
-      if (settings.echoMode !== 'off' && islandStage === 'hidden') {
-        if (settings.echoMode === 'smart') {
-          // Precision musical cue: triggers ONLY on explicit ad-libs, reduplicated words (叠词), or sustained notes (拉长音)!
-          const cue = detectSmartEcho(line, chars);
-          if (cue) {
-            resolvedEcho = cue.text;
-            echoStart = cue.startTime;
-            echoEnd = cue.endTime;
-          }
-        } else if (settings.echoMode === 'explicit') {
-          if (line.echoText) {
-            const cue = detectSmartEcho(line, chars);
-            resolvedEcho = cue?.text ?? line.echoText;
-            echoStart = cue?.startTime ?? (line.echoStartTime ?? line.startTime + (line.endTime - line.startTime) * 0.56);
-            echoEnd = cue?.endTime ?? (line.echoEndTime ?? line.endTime + exitSec * 0.22);
-          }
-        } else if (settings.echoMode === 'always') {
-          const cue = detectSmartEcho(line, chars);
-          if (cue) {
-            resolvedEcho = cue.text;
-            echoStart = cue.startTime;
-            echoEnd = cue.endTime;
-          } else {
-            resolvedEcho = deriveAutoTailEcho(line.text);
-            const anchorIdx = Math.max(0, chars.length - 2);
-            echoStart = chars[anchorIdx]?.startTime ?? line.startTime + (line.endTime - line.startTime) * 0.6;
-            echoEnd = Math.max(echoStart + 1.25, line.endTime + exitSec * 0.22);
-          }
-        }
-      }
+      // Give slow cinematic fades enough time to reveal the foreground first.
+      const lag = settings.lyricTransition === 'cinema_fade'
+        ? Math.max(0.12, settings.charEnterDurationMs / 2000) : 0.12;
+      const cue = islandStage === 'hidden' ? detectSmartEcho(line, chars, settings.echoMode, lag) : null;
 
       return {
         key: `${line.id}-${mode}`,
@@ -342,9 +313,9 @@ export const LyricStage: React.FC<LyricStageProps> = ({
         mode,
         chars,
         isLatin,
-        resolvedEcho,
-        echoStart,
-        echoEnd,
+        resolvedEcho: cue?.text ?? '',
+        echoStart: cue?.startTime ?? line.startTime,
+        echoEnd: cue?.endTime ?? line.endTime,
         echoAngle: wp?.echoAngle ?? 3.4,
         echoDir: wp?.echoDir ?? 1,
       };
@@ -371,10 +342,13 @@ export const LyricStage: React.FC<LyricStageProps> = ({
     return out;
   }, [
     lines,
+    hasLocalTiming,
     activeIndex,
     Math.floor(currentTime * 4),
     settings.lyricOffsetMs,
     settings.echoMode,
+    settings.lyricTransition,
+    settings.charEnterDurationMs,
     staggerSec,
     exitSec,
     islandStage,
@@ -461,7 +435,7 @@ export const LyricStage: React.FC<LyricStageProps> = ({
           }
         }
 
-        // Per-character GPU-composited engine with settled-state caching!
+        // One animation per English word or individual character.
         for (let i = 0; i < entry.chars.length; i++) {
           const el = charEls[i];
           if (!el) continue;
@@ -574,7 +548,7 @@ export const LyricStage: React.FC<LyricStageProps> = ({
         }
 
         if (echoEl && entry.resolvedEcho) {
-          const echoDur = Math.max(0.7, entry.echoEnd - entry.echoStart);
+          const echoDur = Math.max(0.01, entry.echoEnd - entry.echoStart);
           const echoRaw = (adjustedTime - entry.echoStart) / echoDur;
           if (echoRaw > 0 && echoRaw < 1) {
             const fadeIn = Math.min(1, echoRaw / 0.14);
@@ -674,8 +648,13 @@ export const LyricStage: React.FC<LyricStageProps> = ({
 
                 <div
                   ref={(el) => {
-                    if (el) lineElsRef.current.set(entry.key, el);
-                    else lineElsRef.current.delete(entry.key);
+                    if (el) {
+                      lineElsRef.current.set(entry.key, el);
+                      charElsRef.current.set(entry.key, Array.from(el.children) as HTMLSpanElement[]);
+                    } else {
+                      lineElsRef.current.delete(entry.key);
+                      charElsRef.current.delete(entry.key);
+                    }
                   }}
                   className="lyric-line"
                   style={{
@@ -690,17 +669,9 @@ export const LyricStage: React.FC<LyricStageProps> = ({
                   {entry.chars.map((unit, cIdx) => (
                     <span
                       key={cIdx}
-                      ref={(el) => {
-                        let arr = charElsRef.current.get(entry.key);
-                        if (!arr) {
-                          arr = [];
-                          charElsRef.current.set(entry.key, arr);
-                        }
-                        if (el) arr[cIdx] = el;
-                      }}
                       className="lyric-char"
                     >
-                      {unit.text === ' ' ? '\u00A0' : unit.text}
+                      {unit.text.replaceAll(' ', '\u00A0')}
                     </span>
                   ))}
                 </div>

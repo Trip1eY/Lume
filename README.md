@@ -1,12 +1,13 @@
 # Lume
 
-极简、轻量、电影级 3D 空间歌词桌面音乐播放器（Windows · Tauri v2 + React 19 + Rust，单文件不足 7 MB）。
+面向 Windows 的 3D 空间歌词音乐播放器，基于 Tauri v2、React 19 和 Rust。
 
 ## 核心特性
 
-- **电影级 3D 逐字歌词舞台**：120fps 逐字卡点 / 逐字流光 / 整段弹出模式，5 套入场/退场过渡动画，以及按歌曲**拉长音 / 叠词**精准卡点触发的背景飘影回声。
-- **真 3D 空间视觉与运镜**：内置 6 款实时空间特效（3D 立体点阵、水墨丝带、深空星域、空间声环、极光波纹、悬浮棱镜）、专辑封面实时提取流光氛围、**空间穿梭** Z 轴纵深运镜与 8 风格防重复随机运镜。
-- **双平台原生直连（纯 Rust，零 Node 依赖）**：
+- **歌词舞台**支持电影单句和 3D 平面。英文按单词出场，优先使用平台逐字时间。没有逐字时间的歌曲可选用[本地 TIFA Q4 补全歌词卡点](docs/local-lyric-alignment.md)。
+- **高潮演出**可通过底栏 H 开关控制。进度条标记歌曲高潮区间，九种空间特效与运镜随音乐变化。点击 ~ 可开启 4 秒平滑切歌。
+- **三平台直连**，桌面端使用 Rust 实现。
+  - **QQ 音乐**支持扫码登录、歌单、搜索和 QRC 逐字歌词。
   - **网易云音乐**：手机扫码登录，支持云歌单、我喜欢的音乐、8 模式私人漫游、每日推荐、雷达相似歌曲、YRC 逐字歌词与无损 FLAC / Hi-Res。
   - **酷狗音乐（主版）**：手机扫码登录，支持云歌单、我喜欢、猜你喜欢私人 FM、每日推荐、新歌速递、全曲库搜索与 KRC 毫秒级逐字歌词原生解码。
 - **GitHub Releases 自动检查更新**：每次启动自动核对 [Releases](https://github.com/Trip1eY/Lume/releases/latest) 版本号，版本落后时自动下载 `.zip` 更新包校验并无感热替换重启，同时保留本地拖入 `.zip` 离线升级通道。
@@ -26,6 +27,10 @@
 # 1. 开发模式
 npm install
 npm run tauri dev
+
+# 运行测试。前端测试需要支持 --experimental-strip-types 的 Node.js 22.14 或更新版本。
+npm test
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
 # 2. 构建 Windows 更新包（更新说明取自 docs/releases/v<版本号>.md）
 npm run tauri -- build --no-bundle --ci

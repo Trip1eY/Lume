@@ -174,11 +174,7 @@ export const SpatialLyricPlane: React.FC<SpatialLyricPlaneProps> = ({
     isPlaying,
   };
 
-  // Clear stale token refs whenever the active line changes
-  useEffect(() => {
-    tokenRefs.current = [];
-  }, [activeLine?.id, track.id]);
-
+  // React detaches the previous tokens before binding the new ones, even on a paused seek.
   // Reset scroll initialization when switching tracks
   useEffect(() => {
     scrollStateRef.current.initialized = false;

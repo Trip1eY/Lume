@@ -239,28 +239,22 @@ fn pick_payload_entry<'a>(
     entries: &'a [ZipEntryMeta],
     manifest_payload: Option<&str>,
 ) -> Option<&'a ZipEntryMeta> {
-    if let Some(target) = manifest_payload {
-        let target_low = target.to_ascii_lowercase();
-        if let Some(e) = entries.iter().find(|e| {
-            let base = e.name.rsplit('/').next().unwrap_or(&e.name).to_ascii_lowercase();
-            base == target_low || e.name.to_ascii_lowercase() == target_low
-        }) {
-            return Some(e);
-        }
-    }
-
-    // Prefer direct lume-player.exe (silent zero-wizard hot swap!), then any setup .exe
-    entries
-        .iter()
-        .find(|e| {
-            let base = e.name.rsplit('/').next().unwrap_or(&e.name).to_ascii_lowercase();
-            base == "lume-player.exe" || base == "lume.exe"
+    entries.iter()
+        .filter_map(|entry| {
+            let base = entry.name.rsplit('/').next()?;
+            if manifest_payload.is_some_and(|target| {
+                !base.eq_ignore_ascii_case(target) && !entry.name.eq_ignore_ascii_case(target)
+            }) {
+                return None;
+            }
+            if base.eq_ignore_ascii_case("lume-player.exe") || base.eq_ignore_ascii_case("lume.exe") {
+                return Some((0, entry));
+            }
+            let version = infer_version_from_filename(base)?;
+            base.eq_ignore_ascii_case(&format!("Lume_{version}_x64-setup.exe")).then_some((1, entry))
         })
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|e| e.name.to_ascii_lowercase().ends_with(".exe"))
-        })
+        .min_by_key(|(priority, _)| *priority)
+        .map(|(_, entry)| entry)
 }
 
 pub fn inspect_update_package(path: &str) -> Result<UpdatePackageInfo, String> {
@@ -388,7 +382,9 @@ pub fn apply_update_package(app: tauri::AppHandle, path: &str) -> Result<(), Str
     let stage_dir = std::env::temp_dir().join(format!("lume-update-{ts}"));
     fs::create_dir_all(&stage_dir).map_err(|e| format!("创建临时更新目录失败: {e}"))?;
 
-    let staged_exe: PathBuf = if path.to_ascii_lowercase().ends_with(".zip") {
+    use sha2::{Digest, Sha256};
+    let staged_exe: PathBuf = stage_dir.join(&info.payload_name);
+    let payload = if path.to_ascii_lowercase().ends_with(".zip") {
         let bytes = fs::read(path).map_err(|e| format!("读取更新压缩包失败: {e}"))?;
         let entries = parse_zip_directory(&bytes)?;
         let entry = pick_payload_entry(&entries, Some(&info.payload_name))
@@ -397,18 +393,15 @@ pub fn apply_update_package(app: tauri::AppHandle, path: &str) -> Result<(), Str
         if exe_bytes.len() < 100_000 || &exe_bytes[..2] != b"MZ" {
             return Err("更新包内的程序校验失败（非有效 Windows 可执行文件）".to_string());
         }
-        let dest = stage_dir.join(&info.payload_name);
-        fs::write(&dest, &exe_bytes).map_err(|e| format!("写出临时更新文件失败: {e}"))?;
-        dest
+        exe_bytes
     } else {
         let src_bytes = fs::read(path).map_err(|e| format!("读取安装包失败: {e}"))?;
         if src_bytes.len() < 100_000 || &src_bytes[..2] != b"MZ" {
             return Err("非有效 Windows 安装程序或可执行文件".to_string());
         }
-        let dest = stage_dir.join(&info.payload_name);
-        fs::copy(path, &dest).map_err(|e| format!("准备更新文件失败: {e}"))?;
-        dest
+        src_bytes
     };
+    fs::write(&staged_exe, &payload).map_err(|e| format!("写出临时更新文件失败: {e}"))?;
 
     if info.payload_kind == "nsis_installer" {
         Command::new(&staged_exe)
@@ -422,38 +415,12 @@ pub fn apply_update_package(app: tauri::AppHandle, path: &str) -> Result<(), Str
     let current_exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径: {e}"))?;
     let pid = std::process::id();
 
+    let digest: String = Sha256::digest(&payload).iter().map(|byte| format!("{byte:02x}")).collect();
     let script = format!(
-        "\u{feff}$ErrorActionPreference = 'SilentlyContinue'\r\n\
-        $pidToWait = {pid}\r\n\
-        $src = '{src}'\r\n\
-        $dst = '{dst}'\r\n\
-        $bak = '{bak}'\r\n\
-        $stage = '{stage}'\r\n\
-        try {{ Wait-Process -Id $pidToWait -Timeout 12 }} catch {{}}\r\n\
-        Start-Sleep -Milliseconds 300\r\n\
-        $ok = $false\r\n\
-        for ($i = 0; $i -lt 30; $i++) {{\r\n\
-            try {{\r\n\
-                if (Test-Path -LiteralPath $dst) {{ Copy-Item -LiteralPath $dst -Destination $bak -Force }}\r\n\
-                Copy-Item -LiteralPath $src -Destination $dst -Force\r\n\
-                $ok = $true\r\n\
-                break\r\n\
-            }} catch {{\r\n\
-                Start-Sleep -Milliseconds 250\r\n\
-            }}\r\n\
-        }}\r\n\
-        if (-not $ok -and (Test-Path -LiteralPath $bak)) {{\r\n\
-            Copy-Item -LiteralPath $bak -Destination $dst -Force\r\n\
-        }}\r\n\
-        if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Force }}\r\n\
-        Start-Process -FilePath $dst\r\n\
-        Start-Sleep -Milliseconds 800\r\n\
-        Remove-Item -LiteralPath $stage -Recurse -Force\r\n",
-        pid = pid,
+        "\u{feff}$pidToWait = {pid}\r\n$src = '{src}'\r\n$dst = '{dst}'\r\n$expected = '{digest}'\r\n{body}",
         src = ps_escape(&staged_exe.to_string_lossy()),
         dst = ps_escape(&current_exe.to_string_lossy()),
-        bak = ps_escape(&format!("{}.bak", current_exe.to_string_lossy())),
-        stage = ps_escape(&stage_dir.to_string_lossy()),
+        body = include_str!("apply_update.ps1"),
     );
 
     let script_path = stage_dir.join("apply_lume_update.ps1");
@@ -533,6 +500,15 @@ fn is_trusted_release_url(url: &str) -> bool {
         || low.starts_with("https://github-releases.githubusercontent.com/")
 }
 
+fn select_update_asset<'a>(assets: &'a [Value], version: &str) -> Option<&'a Value> {
+    let names = [format!("Lume-v{version}-update.zip"), format!("Lume_{version}_x64-setup.exe")];
+    names.iter().find_map(|expected| {
+        assets.iter().find(|asset| {
+            asset.get("name").and_then(Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case(expected))
+        })
+    })
+}
+
 fn sanitize_asset_filename(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("lume-update.zip");
     let safe: String = base
@@ -591,31 +567,7 @@ pub async fn check_github_update() -> Result<RemoteUpdateInfo, String> {
                         .cloned()
                         .unwrap_or_default();
 
-                    // Prefer Lume-v*-update.zip for silent zero-wizard hot-swap, then any .zip, then setup .exe
-                    let picked = assets
-                        .iter()
-                        .find(|a| {
-                            let n = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-                            n.ends_with(".zip") && n.contains("update")
-                        })
-                        .or_else(|| {
-                            assets.iter().find(|a| {
-                                a.get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_ascii_lowercase()
-                                    .ends_with(".zip")
-                            })
-                        })
-                        .or_else(|| {
-                            assets.iter().find(|a| {
-                                a.get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_ascii_lowercase()
-                                    .ends_with(".exe")
-                            })
-                        });
+                    let picked = select_update_asset(&assets, &latest_version);
 
                     let (asset_name, asset_size, download_url) = if let Some(a) = picked {
                         (
@@ -780,6 +732,44 @@ pub async fn download_github_update(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn swap_checks_copy_and_launch_and_restores_original() {
+        // Replace only disposable text files. Simulate launch and early process exit.
+        for case in ["missing", "corrupt", "crash", "success"] {
+            let dir = tempfile::tempdir().unwrap();
+            let stage = dir.path().join("stage");
+            fs::create_dir(&stage).unwrap();
+            let dst = dir.path().join("old.txt");
+            fs::write(&dst, "old").unwrap();
+            if case != "missing" { fs::write(stage.join("new.txt"), "new").unwrap(); }
+            let setup = r#"
+$pidToWait = 2147483647
+$src = Join-Path $PSScriptRoot 'new.txt'
+$dst = Join-Path (Split-Path $PSScriptRoot) 'old.txt'
+$expected = if ($env:LUME_CASE -in @('missing','corrupt')) { 'bad' } else { '11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437' }
+function Start-Process {
+    param($FilePath, [switch]$PassThru, $ErrorAction)
+    $mock = [PSCustomObject]@{ Content = [IO.File]::ReadAllText($FilePath) }
+    $mock | Add-Member ScriptMethod WaitForExit { return ($this.Content -eq 'new' -and $env:LUME_CASE -eq 'crash') }
+    return $mock
+}
+"#;
+            let script = stage.join("test.ps1");
+            fs::write(&script, format!("{setup}\n{}", include_str!("apply_update.ps1"))).unwrap();
+            let out = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script).env("LUME_CASE", case).output().unwrap();
+            assert_eq!(out.status.success(), case == "success", "{case}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(fs::read_to_string(dst).unwrap(), if case == "success" { "new" } else { "old" });
+            assert_eq!(stage.join("update-error.log").exists(), case != "success");
+            let backups: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "bak")).collect();
+            assert_eq!(backups.len(), usize::from(case == "crash"), "{case} {:?}",
+                fs::read_to_string(stage.join("update-error.log")));
+            if case == "crash" { assert_eq!(fs::read(&backups[0]).unwrap(), b"old"); }
+        }
+    }
     use super::*;
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
@@ -803,6 +793,27 @@ mod tests {
             "https://github.com/Trip1eY/Lume/releases/download/v0.4.0/Lume-v0.4.0-update.zip"
         ));
         assert!(!is_trusted_release_url("https://evil.example.com/fake.zip"));
+    }
+
+    #[test]
+    fn release_selects_only_matching_lume_packages() {
+        let models = serde_json::json!([{"name":"voice-model-update.zip"},{"name":"Lume-v0.5.0-update.zip"},{"name":"tools.exe"}]);
+        let mut assets = models.as_array().unwrap().clone();
+        assert!(select_update_asset(&assets, "0.6.0").is_none());
+        assets.push(serde_json::json!({"name":"Lume_0.6.0_x64-setup.exe"}));
+        assert_eq!(select_update_asset(&assets,"0.6.0").unwrap()["name"], "Lume_0.6.0_x64-setup.exe");
+        assets.push(serde_json::json!({"name":"Lume-v0.6.0-update.zip"}));
+        assert_eq!(select_update_asset(&assets,"0.6.0").unwrap()["name"], "Lume-v0.6.0-update.zip");
+    }
+
+    #[test]
+    fn local_packages_select_known_payloads() {
+        let entries = ["model.onnx", "helper.exe", "Lume_0.5.0_x64-setup.exe", "lume-player.exe"]
+            .map(|name| ZipEntryMeta { name: name.into(), method: 0, comp_size: 0, uncomp_size: 0, local_header_offset: 0 });
+        assert!(pick_payload_entry(&entries[..2], None).is_none());
+        assert!(pick_payload_entry(&entries, Some("model.onnx")).is_none());
+        assert_eq!(pick_payload_entry(&entries[..3], None).unwrap().name, "Lume_0.5.0_x64-setup.exe");
+        assert_eq!(pick_payload_entry(&entries, None).unwrap().name, "lume-player.exe");
     }
 
     #[test]

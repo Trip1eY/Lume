@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import { useStageFrameDue } from '../utils/splashTiming';
-import { PaletteColors, TweakSettings } from '../types';
+import { IslandStage, PaletteColors, TweakSettings } from '../types';
 import { audioEngine } from '../audio/audioEngine';
+import { waterStillness } from '../utils/waterStage';
+import { quietAperture } from '../utils/climaxStage';
 import { CameraPose } from '../utils/cameraChoreography';
 
 interface AtmosphereCanvasProps {
@@ -9,6 +11,7 @@ interface AtmosphereCanvasProps {
   settings: TweakSettings;
   cameraRef: React.MutableRefObject<CameraPose>;
   coverUrl?: string;
+  islandStage?: IslandStage;
 }
 
 interface DepthMote {
@@ -73,6 +76,25 @@ function createRadialStamp(rgb: [number, number, number], size = 128, softTail =
   return c;
 }
 
+// Stretch one soft, precomputed wash over the atmosphere. The center stays
+// lighter on color so the lyrics keep their original contrast.
+function createTemperatureStamp(temperature: number) {
+  if (!temperature) return null;
+  const c = document.createElement('canvas');
+  const half = 48;
+  c.width = c.height = half * 2;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const rgb = temperature > 0 ? '255, 164, 55' : '55, 182, 255';
+  const grad = g.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0, `rgba(${rgb}, 0.36)`);
+  grad.addColorStop(0.32, `rgba(${rgb}, 0.46)`);
+  grad.addColorStop(0.86, `rgba(${rgb}, 1)`);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+
 function buildSoftCoverBuffer(img: HTMLImageElement, saturateBoost: number): HTMLCanvasElement {
   const size = 180;
   const c = document.createElement('canvas');
@@ -110,6 +132,9 @@ interface PaletteStamps {
   beat: HTMLCanvasElement;
   whiteVeil: HTMLCanvasElement;
   mote: HTMLCanvasElement;
+  climaxDot: HTMLCanvasElement;
+  climaxHalo: HTMLCanvasElement;
+  temperature: HTMLCanvasElement | null;
 }
 
 function buildPaletteStamps(pal: PaletteColors): PaletteStamps {
@@ -121,6 +146,9 @@ function buildPaletteStamps(pal: PaletteColors): PaletteStamps {
     beat: createRadialStamp(pal.beatAccent, 128, true),
     whiteVeil: createRadialStamp([255, 255, 255], 128, true),
     mote: createRadialStamp(moteRgb, 64, false),
+    climaxDot: createRadialStamp(pal.climaxAccent ?? pal.beatAccent, 64, false),
+    climaxHalo: createRadialStamp(pal.climaxAccent ?? pal.beatAccent, 128, true),
+    temperature: createTemperatureStamp(pal.climaxTemperature ?? 0),
   };
 }
 
@@ -129,12 +157,15 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
   settings,
   cameraRef,
   coverUrl,
+  islandStage = 'hidden',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameDue = useStageFrameDue('atmosphere');
   const settingsRef = useRef(settings);
   const paletteRef = useRef(palette);
   const stampsRef = useRef<PaletteStamps | null>(null);
+  const islandRef = useRef(islandStage);
+  islandRef.current = islandStage;
   settingsRef.current = settings;
   paletteRef.current = palette;
 
@@ -181,6 +212,7 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     if (!stampsRef.current) {
       stampsRef.current = buildPaletteStamps(paletteRef.current);
@@ -212,6 +244,7 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
     const motes = createDepthMotes(26);
     let rafId = 0;
     let lastNow = performance.now();
+    let cardDim = 1;
     const startMs = lastNow;
     let smoothBeat = 0;
     let smoothBass = 0;
@@ -309,9 +342,24 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
       const depth = Math.max(0, st.spatialDepth);
       const elapsed = ((now - startMs) / 1000) * st.breathSpeed;
 
-      const { energy, bass, mid, beatPulse, beatPhase, isPlaying } = audioEngine.sample();
+      const audio = audioEngine.sample();
+      const { energy, bass, mid, beatPulse, beatPhase, isPlaying, climaxWeight, climaxOnset,
+        buildup, buildupPower } = audio;
+      const targetDim = islandRef.current === 'hidden' ? 1 : islandRef.current === 'pill' ? 0.36 : 0.08;
+      cardDim += (targetDim - cardDim) * (1 - Math.exp(-dt * 4));
+      const weight = climaxWeight * cardDim;
+      const tint = weight * (pal.isDark ? 1 : 0.35);
+      const accent = pal.climaxAccent ?? pal.beatAccent;
+      const motion = !reducedMotion.matches && st.climaxMode !== 'off';
+      const pure = !st.showRibbons || st.spatialEffect === 'none';
+      const quiet = motion && pure
+        ? quietAperture(buildup * buildupPower * cardDim, audio.releaseAge, audio.releasePower * cardDim,
+            weight, audio.afterglow * cardDim)
+        : null;
+      const hush = quiet?.hush ?? 0;
 
-      const targetBeat = Math.min(1.3, beatPulse * 0.96 + bass * 0.34);
+      const bassLight = pure && !reducedMotion.matches ? audio.bassPulse * cardDim * (1 - hush) : 0;
+      const targetBeat = Math.min(1.3, beatPulse * 0.96 + bass * 0.34 + 0.4 * bassLight);
       smoothBeat += (targetBeat - smoothBeat) * (targetBeat > smoothBeat ? 0.38 : 0.085);
       smoothBass += (bass - smoothBass) * 0.14;
       if (beatPulse > 0.54) {
@@ -377,6 +425,12 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
       const c4a = Math.min(0.5, (0.12 + smoothBeat * 0.24 * bloom) * intensity * cloudMul);
       drawStampCloud(stamps.primary, c4x, c4y, c4r, c4r * 0.44, c4a);
 
+      if (tint > 0.001) {
+        drawStampCloud(stamps.climaxHalo, c1x, c1y, c1r, c1r * 0.66, c1a * tint * 0.56);
+        drawStampCloud(stamps.climaxHalo, c2x, c2y, c2r, c2r * 0.74, c2a * tint * 0.46);
+        drawStampCloud(stamps.climaxHalo, c3x, c3y, c3r, c3r * 0.62, c3a * tint * 0.68);
+        drawStampCloud(stamps.climaxHalo, c4x, c4y, c4r, c4r * 0.44, c4a * tint * 0.5);
+      }
       if (!pal.isDark) {
         if (pal.albumAmbient === 'light') {
           ctx.globalAlpha = 1;
@@ -392,13 +446,23 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
         ctx.fillRect(0, 0, w, h);
       }
 
-      if (beatRipple > 0.05 && bloom > 0.15) {
+      if (quiet && quiet.light > 0.001) {
+        // Pure Zen opens like two banks of mist, leaving the center clear.
+        const halfGap = w * quiet.offset;
+        const alpha = quiet.light * intensity * (pal.isDark ? 0.36 : 0.23);
+        drawStampCloud(stamps.climaxHalo, w * 0.5 - halfGap, h * 0.34, w * 0.42, h * 0.68, alpha);
+        drawStampCloud(stamps.climaxHalo, w * 0.5 + halfGap, h * 0.66, w * 0.42, h * 0.68, alpha);
+        if (!pal.isDark) drawStampCloud(stamps.whiteVeil, w * 0.5, h * 0.5, w * 0.46, h * 0.50, alpha * 1.5);
+      }
+      const ripple = Math.max(beatRipple, motion ? climaxOnset * weight : 0, bassLight)
+        * (1 - waterStillness(audio, st, reducedMotion.matches, cardDim)) * (1 - hush);
+      if (ripple > 0.05 && bloom > 0.15) {
         ctx.globalAlpha = 1;
-        const ringProgress = 1 - beatRipple;
+        const ringProgress = 1 - ripple;
         const rx = diag * (0.13 + ringProgress * 0.34);
         const tiltRatio = Math.max(0.45, 0.78 - Math.abs(cam.pitch) * 0.028 * depth);
         const ry = rx * tiltRatio;
-        const ringAlpha = beatRipple * 0.095 * bloom * Math.min(1, intensity + 0.3);
+        const ringAlpha = ripple * 0.095 * bloom * Math.min(1, intensity + 0.3);
         ctx.save();
         ctx.translate(w * 0.5 + parX * 0.65, h * 0.48 + parY * 0.65);
         ctx.rotate(((cam.yaw * 0.5 - cam.rot) * Math.PI) / 180);
@@ -407,11 +471,17 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
         ctx.strokeStyle = `rgba(${pal.beatAccent[0]}, ${pal.beatAccent[1]}, ${pal.beatAccent[2]}, ${ringAlpha.toFixed(3)})`;
         ctx.lineWidth = Math.max(1, diag * 0.0014);
         ctx.stroke();
+        if (tint > 0.001) {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx * 0.88, ry * 0.88, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${accent.join(',')}, ${ringAlpha * tint * 0.8})`;
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
       // GPU-blitted 3D parallax bokeh motes (zero per-frame gradient allocations!)
-      const moveScale = isPlaying ? 1 + energy * 0.95 : 0.35;
+      const moveScale = isPlaying ? (1 + energy * 0.95) * (1 + weight * 0.24) : 0.35;
       for (const m of motes) {
         m.x = (m.x + m.vx * dt * moveScale + 1) % 1;
         m.y = (m.y + m.vy * dt * moveScale + 1) % 1;
@@ -425,12 +495,23 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
           (pal.isDark ? (isForegroundBokeh ? 0.11 : 0.2) : isForegroundBokeh ? 0.085 : 0.14) *
           Math.min(1.3, m.z) *
           (0.65 + twinkle * 0.35 + mid * 0.45) *
-          Math.min(1.2, intensity + 0.35);
+          Math.min(1.2, intensity + 0.35) * (1 - 0.76 * hush);
 
         const r = m.radius * (diag / 1180) * (1 + smoothBeat * 0.25 * bloom);
         const outerR = Math.max(2, r * (isForegroundBokeh ? 3.2 : 2.3));
         ctx.globalAlpha = Math.min(1, mAlpha);
         ctx.drawImage(stamps.mote, mx - outerR, my - outerR, outerR * 2, outerR * 2);
+        if (tint > 0.001) {
+          ctx.globalAlpha = mAlpha * tint * 0.55;
+          ctx.drawImage(stamps.climaxDot, mx - outerR, my - outerR, outerR * 2, outerR * 2);
+        }
+      }
+
+      // Follow the section envelope, never the individual beats. The existing
+      // weight already accounts for the selected intensity and the cover card.
+      if (weight > 0.001 && stamps.temperature) {
+        ctx.globalAlpha = weight * Math.abs(pal.climaxTemperature ?? 0) * (pal.isDark ? 0.13 : 0.18);
+        ctx.drawImage(stamps.temperature, 0, 0, w, h);
       }
 
       // Subtle architectural top/bottom whisper vignette
@@ -438,11 +519,18 @@ export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({
       const [vr, vg, vb] = pal.vignette;
       const vig = ctx.createLinearGradient(0, 0, 0, h);
       vig.addColorStop(0, `rgba(${vr}, ${vg}, ${vb}, ${pal.isDark ? 0.54 : 0.36})`);
-      vig.addColorStop(0.18, `rgba(${vr}, ${vg}, ${vb}, 0)`);
-      vig.addColorStop(0.8, `rgba(${vr}, ${vg}, ${vb}, 0)`);
+      const inset = quiet ? 0.12 * hush - weight * 0.09 : weight * 0.04;
+      vig.addColorStop(0.18 + inset, `rgba(${vr}, ${vg}, ${vb}, 0)`);
+      vig.addColorStop(0.8 - inset, `rgba(${vr}, ${vg}, ${vb}, 0)`);
       vig.addColorStop(1, `rgba(${vr}, ${vg}, ${vb}, ${pal.isDark ? 0.64 : 0.44})`);
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
+      if (!reducedMotion.matches && buildup > 0 && st.spatialEffect === 'water_ripples' && st.showRibbons) {
+        ctx.globalAlpha = buildup * buildupPower * cardDim * (pal.isDark ? 0.42 : 0.16);
+        ctx.fillStyle = pal.isDark ? '#050b18' : '#75899b';
+        ctx.fillRect(0, 0, w, h);
+        ctx.globalAlpha = 1;
+      }
     };
 
     rafId = requestAnimationFrame(render);

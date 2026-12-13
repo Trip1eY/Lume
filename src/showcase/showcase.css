@@ -1,0 +1,131 @@
+body { background: #090f18; color-scheme: dark; }
+.study {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  color: #f5f9ff;
+  pointer-events: none;
+  font-size: 13px;
+}
+.study button, .study input { pointer-events: auto; cursor: pointer; }
+.study button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 100px;
+  color: #dae1eb;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+  transition: background 200ms, color 200ms;
+}
+.study button:hover { background: #d4ecff1c; color: white; }
+.study button:focus-visible, .study-progress:has(:focus-visible) { outline: 2px solid #c1e8ff; outline-offset: 4px; }
+.study header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(16px, 3vw, 42px);
+}
+.study-brand { display: flex; align-items: center; color: #d4e0ee; letter-spacing: 0.12em; }
+.study-brand b { font: 600 15px/1 'Segoe UI', sans-serif; letter-spacing: 0.31em; }
+.study-brand span { margin-left: 16px; padding-left: 19px; border-left: 1px solid #fff4; opacity: 0.73; }
+.study-tabs, .study-bar {
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  background: #0b111bd6;
+  border: 1px solid #e6efff26;
+  border-radius: 28px;
+  backdrop-filter: blur(16px);
+  box-shadow: 0 8px 30px #0002;
+}
+.study-tabs button[data-active=true] { color: white; background: #c6e6ff1c; }
+.study-tabs button[aria-pressed=true], .study .study-main, .study .study-play {
+  background: #eff6fd;
+  color: #0a1421;
+}
+.study-start {
+  position: absolute;
+  top: 50%;
+  width: 100%;
+  transform: translateY(-50%);
+  text-align: center;
+  text-shadow: 0 2px 24px #08243899;
+}
+.study-start h1 {
+  margin: 12px 0 36px;
+  font-size: clamp(50px, 7vw, 82px);
+  font-weight: 300;
+  letter-spacing: 0.28em;
+  text-indent: 0.28em;
+}
+.study-kicker { font: 500 11px 'Segoe UI', sans-serif; letter-spacing: 0.58em; text-indent: 0.58em; opacity: 0.8; }
+.study .study-play { height: 45px; padding: 0 28px; font-size: 14px; letter-spacing: 0.06em; font-weight: 600; }
+.study-play:hover, .study-main:hover { background: white; box-shadow: 0 0 30px #ccefff40; }
+.study-note { margin-top: 15px; font-size: 12px; letter-spacing: 0.08em; color: #d0d9e7; }
+.study-bar {
+  position: absolute;
+  bottom: clamp(18px, 4vh, 46px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(820px, 94%);
+  padding: 9px 12px;
+  gap: 5px;
+}
+.study-bar button { padding: 0 10px; font-size: 12px; }
+.study-bar .study-main { width: 36px; height: 36px; flex-shrink: 0; }
+.study-clock { margin: 0 9px; color: #c4cfdc; font: 12px 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; }
+.study-progress { --marker-ink: #d4eaff; flex: 1; position: relative; height: 2px; background: #e4edff3b; border-radius: 8px; }
+.study-progress div { position: relative; height: 100%; background: white; }
+.study-progress div::after {
+  content: '';
+  position: absolute;
+  right: -4px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 0 10px #d0faff77;
+}
+.study-progress input { position: absolute; inset: -14px -6px; height: 30px; width: calc(100% + 12px); opacity: 0; }
+.lume-app .lume-toast { top: clamp(82px, 13vh, 128px); }
+.lume-app[data-controls-visible] .waveform-dock { bottom: clamp(78px, 12vh, 152px); }
+.study::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #08111b;
+  opacity: 0;
+  transition: opacity 380ms ease;
+}
+.study[data-veil=true]::before { opacity: 1; }
+@media (max-width: 680px) {
+  .study-brand span, .study-total { display: none; }
+  .study button:not(.study-play) { padding: 0 8px; font-size: 12px; gap: 4px; }
+  .study-clock { margin: 0 5px; }
+  .study-bar { gap: 2px; padding: 6px; }
+  .study-progress { margin-right: 10px; }
+}
+@media (max-width: 450px) {
+  .study-tabs svg, .study-bar button[title] svg, .study-bar .study-intensity svg { display: none; }
+  .study header { padding: 12px; }
+}
+@media (max-width: 380px) {
+  .study-clock { display: none; }
+  .study-progress { margin-left: 9px; }
+  .study-bar button:not(.study-play) { padding: 0 6px; }
+}
+@media (max-height: 440px) {
+  .waveform-dock { display: none; }
+  .study-start h1 { font-size: 40px; margin: 8px 0 16px; }
+  .study-start { top: 55%; }
+  .study header { padding: 10px 16px; }
+  .lume-app .lume-toast { top: 62px; }
+}

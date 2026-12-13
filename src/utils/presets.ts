@@ -1,6 +1,9 @@
 import { TweakSettings } from '../types';
 
 export const DEFAULT_SETTINGS: TweakSettings = {
+  climaxMode: 'subtle',
+  climaxCameraMotion: true,
+  showClimaxMarkers: true,
   // Frame-calibrated & beat-snapped defaults
   coverMode: 'ending',
   endingLeadSeconds: 7,

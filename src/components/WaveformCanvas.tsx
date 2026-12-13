@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useStageFrameDue } from '../utils/splashTiming';
 import { PaletteColors, TweakSettings } from '../types';
 import { audioEngine } from '../audio/audioEngine';
+import { waterStillness } from '../utils/waterStage';
 
 interface WaveformCanvasProps {
   palette: PaletteColors;
@@ -106,6 +107,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let cssW = canvas.clientWidth || 420;
     let cssH = canvas.clientHeight || 78;
     let curDpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -162,7 +164,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
       if (!st.showWaveform) return;
 
-      const { timeDomain, frequency, beatPulse, energy, isPlaying } = audioEngine.sample();
+      const audio = audioEngine.sample();
+      const { timeDomain, frequency, beatPulse, energy, isPlaying } = audio;
+      ctx.globalAlpha = 1 - 0.94 * waterStillness(audio, st, reducedMotion.matches);
       const centerY = h * 0.5;
       const maxAmp = h * 0.41;
       const sens = st.waveformSensitivity;

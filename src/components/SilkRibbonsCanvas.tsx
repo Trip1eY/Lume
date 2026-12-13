@@ -1,7 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import { useStageFrameDue } from '../utils/splashTiming';
+import { WATER_SWEEP_SECONDS, waterEase, waterStillness } from '../utils/waterStage';
+import { crestAt, extendProjectedStrip, gratingEntrance, matrixFront, ringOpening } from '../utils/climaxStage';
+import { AcousticRing, strandCount } from '../utils/acousticRing';
 import { IslandStage, LyricLine, PaletteColors, TweakSettings } from '../types';
 import { audioEngine, type AudioAnalysisFrame } from '../audio/audioEngine';
+import { mixRgb } from '../utils/colorExtract';
 import { findActiveLyricIndex } from '../utils/lrcParser';
 import {
   buildCameraBasis,
@@ -156,21 +160,78 @@ function createFlutedRibOverlay(isDark: boolean, w = 64, h = 8): HTMLCanvasEleme
 }
 
 interface EffectSprites {
+  matrixNode: HTMLCanvasElement;
+  matrixPeak: HTMLCanvasElement;
+  matrixInk: [number, number, number];
+  glassColors: [number, number, number][];
   mainDot: HTMLCanvasElement;
   accentDot: HTMLCanvasElement;
   softHalo: HTMLCanvasElement;
   mainHalo: HTMLCanvasElement;
   starGlint: HTMLCanvasElement;
   flutedRibOverlay: HTMLCanvasElement;
+  climaxDot: HTMLCanvasElement;
+  climaxHalo: HTMLCanvasElement;
+  edgeEmitters: [HTMLCanvasElement, HTMLCanvasElement];
+  starTrail: string;
+  tintedStarTrail: string;
+}
+
+function createEdgeEmitter(color: [number, number, number]): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const glow = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  glow.addColorStop(0, 'rgba(255,255,255,0.92)');
+  glow.addColorStop(0.26, `rgba(${color.join(',')},0.62)`);
+  glow.addColorStop(1, `rgba(${color.join(',')},0)`);
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 128, 128);
+  return canvas;
+}
+
+// A small, solid center survives downsampling on pale album covers. Keep the
+// original wide soft sprites for the out-of-focus foreground lights.
+function createMatrixNode(rgb: [number, number, number], dark: boolean) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 48;
+  const g = canvas.getContext('2d')!;
+  const dot = g.createRadialGradient(24, 24, 0, 24, 24, 24);
+  dot.addColorStop(0, dark ? '#fff' : `rgb(${rgb})`);
+  dot.addColorStop(0.22, `rgb(${rgb})`);
+  dot.addColorStop(0.31, `rgba(${rgb},0.44)`);
+  dot.addColorStop(0.58, `rgba(${rgb},0.14)`);
+  dot.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = dot;
+  g.fillRect(0, 0, 48, 48);
+  return canvas;
 }
 
 function buildEffectSprites(pal: PaletteColors): EffectSprites {
+  const matrixInk = mixRgb(pal.ribbonMain, pal.beatAccent, pal.isDark ? 0.46 : 0.25);
+  const glassColors: [number, number, number][] = pal.isDark
+    ? [[29, 97, 230], [6, 197, 179], [34, 38, 132], [142, 65, 234], [251, 143, 83], [204, 121, 231]]
+    : [[45, 113, 222], [14, 196, 181], [78, 91, 196], [151, 84, 228], [248, 175, 128], [226, 136, 217]];
+  glassColors[4] = mixRgb(glassColors[4], pal.beatAccent, 0.26);
+  glassColors[5] = mixRgb(glassColors[5], pal.climaxAccent ?? pal.beatAccent, 0.15);
   return {
+    glassColors,
+    matrixInk,
+    matrixNode: createMatrixNode(pal.ribbonMain, pal.isDark),
+    matrixPeak: createMatrixNode(matrixInk, pal.isDark),
     mainDot: createGlowSprite(pal.ribbonMain, pal.isDark, 48),
     accentDot: createGlowSprite(pal.beatAccent, pal.isDark, 48),
     softHalo: createGlowSprite(pal.beatAccent, false, 64),
     mainHalo: createGlowSprite(pal.ribbonMain, false, 64),
     starGlint: createStarGlintSprite(pal.beatAccent, pal.isDark, 72),
+    climaxDot: createGlowSprite(pal.climaxAccent ?? pal.beatAccent, pal.isDark, 48),
+    climaxHalo: createGlowSprite(pal.climaxAccent ?? pal.beatAccent, false, 64),
+    starTrail: `rgb(${pal.ribbonMain.join(',')})`,
+    tintedStarTrail: `rgb(${pal.beatAccent.join(',')})`,
+    edgeEmitters: [
+      createEdgeEmitter(glassColors[1]),
+      createEdgeEmitter(glassColors[3]),
+    ],
     flutedRibOverlay: createFlutedRibOverlay(pal.isDark, 64, 8),
   };
 }
@@ -429,22 +490,6 @@ function createCorridorSparks(count: number): CorridorSparkSpec[] {
   return out;
 }
 
-function rotateLocal3D(
-  v: [number, number, number],
-  rx: number,
-  ry: number,
-  rz: number
-): [number, number, number] {
-  const cy = Math.cos(ry), sy = Math.sin(ry);
-  const x1 = v[0] * cy - v[2] * sy;
-  const z1 = v[0] * sy + v[2] * cy;
-  const cx = Math.cos(rx), sx = Math.sin(rx);
-  const y2 = v[1] * cx - z1 * sx;
-  const z2 = v[1] * sx + z1 * cx;
-  const cz = Math.cos(rz), sz = Math.sin(rz);
-  return [x1 * cz - y2 * sz, x1 * sz + y2 * cz, z2];
-}
-
 function wrapMod(v: number, span: number): number {
   return ((v % span) + span) % span;
 }
@@ -495,17 +540,33 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    // Feather only the transparent effects layer behind the words. One small
+    // mask serves every palette and viewport, including during camera motion.
+    const lyricMask = document.createElement('canvas');
+    lyricMask.width = lyricMask.height = 96;
+    const maskCtx = lyricMask.getContext('2d');
+    if (maskCtx) {
+      const fade = maskCtx.createRadialGradient(48, 48, 18, 48, 48, 48);
+      fade.addColorStop(0, 'rgba(0,0,0,0.9)');
+      fade.addColorStop(0.42, 'rgba(0,0,0,0.68)');
+      fade.addColorStop(1, 'transparent');
+      maskCtx.fillStyle = fade;
+      maskCtx.fillRect(0, 0, 96, 96);
+    }
+
     if (!spritesRef.current) {
       spritesRef.current = buildEffectSprites(paletteRef.current);
     }
 
     let cssW = canvas.clientWidth || window.innerWidth;
     let cssH = canvas.clientHeight || window.innerHeight;
+    let viewportW = window.innerWidth;
     let curDpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     const applySize = (w: number, h: number) => {
       cssW = Math.max(1, w);
       cssH = Math.max(1, h);
+      viewportW = window.innerWidth;
       curDpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const tw = Math.max(1, Math.round(cssW * curDpr));
       const th = Math.max(1, Math.round(cssH * curDpr));
@@ -523,12 +584,15 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
     ro.observe(canvas);
 
     const dotBeacons = createDotBeacons(92);
-    const stars = createStars3D(190);
+    const stars = createStars3D(290);
+    const starHead = { sx: 0, sy: 0, zCam: 0, scale: 0, dof: 0, visible: false };
+    const starTail = { ...starHead };
     const gratingPlumes = createGratingPlumes();
     const gratingFieldCanvas = document.createElement('canvas');
     gratingFieldCanvas.width = 180;
     gratingFieldCanvas.height = 102;
     const gratingFieldCtx = gratingFieldCanvas.getContext('2d');
+    let gratingBase: CanvasGradient | undefined, gratingDark: boolean | undefined;
     let gratingSmoothEnergy = 0;
     let gratingLeftSmooth = 0;
     let gratingRightSmooth = 0;
@@ -563,7 +627,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
     let lastWaterDropT = 0;
     let waterDropCounter = 0;
 
-    const corridorSparks = createCorridorSparks(18);
+    const corridorSparks = createCorridorSparks(42);
     const corridorWaves: Array<{ z: number; strength: number }> = [{ z: 860, strength: 0.55 }];
     let lastCorridorBeatT = 0;
     let corridorTravelZ = 0;
@@ -577,6 +641,35 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
     let timeAcc = 1.4;
     let lastNow = performance.now();
     let cardDimFactor = 1.0;
+    let weight = 0, tint = 0, onset = 0, previousOnset = 0;
+    let bassHit = 0, bassStrike = false, lastBassSerial = 0;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let buildup = 0, buildupPower = 0, releaseAge = Infinity, releasePower = 0, afterglow = 0;
+    let entry = false;
+    let onsetAge = Infinity;
+    let lastEffect: TweakSettings['spatialEffect'] | null = null;
+    let frameDt = 0;
+    let accent = paletteRef.current.beatAccent;
+    let cushionCache: { w: number; h: number; dark: boolean; canvas: HTMLCanvasElement } | undefined;
+    let gratingSheenAdvance = 0, lastStereoBeat = -1;
+    let lastGlassAge = Infinity;
+    const acoustic = new AcousticRing();
+    const resetAccentPulse = () => {
+      acoustic.reset();
+      if (weight > 0 || onset > 0) {
+        ripples.length = 0;
+        waterDrops.length = 0;
+        corridorWaves.length = 0;
+        gratingRipples.length = 0;
+      }
+      onsetAge = Infinity;
+      previousOnset = 0;
+      lastStereoBeat = -1;
+      lastGlassAge = Infinity;
+    };
+    audioEngine.addEventListener('sourcechange', resetAccentPulse);
+    audioEngine.addEventListener('seeking', resetAccentPulse);
+    audioEngine.addEventListener('crossfadechange', resetAccentPulse);
 
     /* ============================================================
        EFFECT 1: Ultra-Smooth GPU-Blitted 3D Dot Matrix (立体点阵)
@@ -601,11 +694,20 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const depth = Math.max(0.18, st.spatialDepth);
       const sc = scaleRef.current;
       const react = st.ribbonAudioReact;
+      const gather = buildup * buildupPower;
+      const front = matrixFront(buildup, buildupPower, releaseAge, releasePower);
+      const flatten = 1 - 0.62 * gather - 0.25 * afterglow;
 
-      if (beatPulse > 0.56 && t - lastRippleBeat > 0.36) {
-        ripples.push({ age: 0, strength: beatPulse });
+      if (entry || bassStrike || (beatPulse > 0.56 && t - lastRippleBeat > 0.36 - 0.18 * weight)) {
+        const strength = entry ? 1 + onset * 0.85 : Math.max(beatPulse, bassHit * 1.18);
+        if (!entry && ripples.length && ripples[ripples.length - 1].age < 0.18) {
+          const current = ripples[ripples.length - 1];
+          current.strength = Math.max(current.strength, strength);
+        } else {
+          ripples.push({ age: 0, strength });
+        }
         lastRippleBeat = t;
-        if (ripples.length > 3) ripples.shift();
+        while (ripples.length > 3 + Math.round(3 * weight)) ripples.shift();
       }
       for (let i = ripples.length - 1; i >= 0; i--) {
         ripples[i].age += dt * (1.25 + energy * 0.45);
@@ -626,7 +728,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const wrapX = wrapMod(camOffsetX, spacingX);
       const wrapZ = wrapMod(camForwardZ, spacingZ);
 
-      const grid: Array<Array<{ sx: number; sy: number; zCam: number; scale: number; dof: number; hNorm: number; visible: boolean }>> = [];
+      const grid: Array<Array<{ sx: number; sy: number; zCam: number; scale: number; dof: number; hNorm: number; crest: number; visible: boolean }>> = [];
 
       for (let r = 0; r < rows; r++) {
         const rowArr = [];
@@ -641,6 +743,9 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           const wz = rz + camForwardZ;
 
           const radialDist = Math.hypot(rx * 0.82, rz - 260);
+          // Fold the mesh toward the center before the downbeat. The same band
+          // travels back out across the actual 3D nodes, never over the lyrics.
+          const crest = front.gain > 0.001 ? front.gain * crestAt(radialDist, front.radius, 148) : 0;
           let rippleHeight = 0;
           for (const rp of ripples) {
             const waveFront = rp.age * 360;
@@ -655,33 +760,36 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
             Math.sin((wx + wz) * 0.0052 + t * 0.55) * 16;
 
           const archCurve = -Math.pow((c / (cols - 1) - 0.5) * 2, 2) * 58;
-          const wy = floorY + archCurve - (harmonic + rippleHeight) * st.ribbonAmplitude * (0.65 + 0.35 * depth);
-          const hNorm = Math.max(0, Math.min(1, (harmonic + rippleHeight + 55) / 125));
+          const lift = (harmonic + rippleHeight) * flatten + crest * (72 - 52 * gather)
+            + (weight > 0 ? 24 * weight * Math.sin(radialDist * 0.016 - t * 2.4) : 0);
+          const wy = floorY + archCurve - lift * st.ribbonAmplitude * (0.65 + 0.35 * depth);
+          const hNorm = Math.max(0, Math.min(1, (lift + 55) / 125));
 
-          const p = projectRelative3D(rx, wy, rz, basis, 320);
-          rowArr.push({ ...p, hNorm });
+          const spread = 1 - 0.12 * gather + 0.095 * crest;
+          const p = projectRelative3D(rx * spread, wy, 260 + (rz - 260) * spread, basis, 320);
+          rowArr.push({ ...p, hNorm, crest });
         }
         grid.push(rowArr);
       }
 
       // Pass 1: Batched single-path architectural depth filaments (2 draw calls instead of 700!)
-      const accentRgb = pal.beatAccent;
-      const subRgb = pal.ribbonSub;
+      const accentRgb = sprites.matrixInk;
+      const subRgb = pal.ribbonMain;
       ctx.globalAlpha = 1;
-      ctx.lineWidth = 0.78 * sc;
+      ctx.lineWidth = Math.max(0.8, 0.96 * sc);
 
       ctx.beginPath();
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols - 1; c++) {
           const a = grid[r][c];
           const b = grid[r][c + 1];
-          if (a.visible && b.visible && a.hNorm > 0.44 && a.zCam < 1380 && a.sx > -60 && a.sx < w + 60) {
+          if (a.visible && b.visible && a.hNorm > 0.44 - 0.18 * weight && a.zCam < 1380 && a.sx > -60 && a.sx < w + 60) {
             ctx.moveTo(a.sx, a.sy);
             ctx.lineTo(b.sx, b.sy);
           }
         }
       }
-      ctx.strokeStyle = `rgba(${accentRgb[0]}, ${accentRgb[1]}, ${accentRgb[2]}, ${(0.16 * st.ribbonOpacity * dim).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${accentRgb},${(0.26 + 0.12 * bassHit) * st.ribbonOpacity * dim})`;
       ctx.stroke();
 
       ctx.beginPath();
@@ -689,13 +797,13 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         for (let c = 0; c < cols; c++) {
           const a = grid[r][c];
           const b = grid[r + 1][c];
-          if (a.visible && b.visible && a.hNorm > 0.46 && a.zCam < 1320 && a.sx > -60 && a.sx < w + 60) {
+          if (a.visible && b.visible && a.hNorm > 0.46 - 0.20 * weight && a.zCam < 1320 && a.sx > -60 && a.sx < w + 60) {
             ctx.moveTo(a.sx, a.sy);
             ctx.lineTo(b.sx, b.sy);
           }
         }
       }
-      ctx.strokeStyle = `rgba(${subRgb[0]}, ${subRgb[1]}, ${subRgb[2]}, ${(0.11 * st.ribbonOpacity * dim).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${subRgb},${(0.145 + 0.07 * bassHit) * st.ribbonOpacity * dim})`;
       ctx.stroke();
 
       // Pass 2: Hardware-blitted DOF 3D Matrix Dots (zero radial gradient allocations!)
@@ -708,7 +816,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           const distFade = Math.max(0, Math.min(1, 1 - (p.zCam - 180) / 1450));
           const nearClipFade = Math.min(1, Math.max(0, (p.zCam - 110) / 150));
           const alpha =
-            (0.24 + p.hNorm * 0.68 + beatPulse * 0.18) *
+            (0.36 + p.hNorm * 0.78 + beatPulse * 0.18 + bassHit * 0.23) *
             Math.pow(edgeFadeX, 0.42) *
             distFade *
             nearClipFade *
@@ -718,16 +826,25 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
 
           const baseRad = (1.7 + p.hNorm * 2.25 + beatPulse * 0.72 * react) * p.scale * sc;
           const isPeak = p.hNorm > 0.56;
-          const drawR = Math.max(2.2, baseRad * (2.3 + p.dof * 2.4));
-          const sprite = isPeak ? sprites.accentDot : sprites.mainDot;
+          const drawR = Math.max(3.6, baseRad * (2.2 + p.dof * 1.45 + 0.64 * bassHit));
+          const sprite = isPeak ? sprites.matrixPeak : sprites.matrixNode;
 
           ctx.globalAlpha = Math.min(1, alpha * (1 - p.dof * 0.32));
           ctx.drawImage(sprite, p.sx - drawR, p.sy - drawR, drawR * 2, drawR * 2);
+          if (p.crest > 0.04) {
+            const r = Math.min(32 * sc, drawR * (1.35 + p.crest * 0.78));
+            ctx.globalAlpha = Math.min(0.94, alpha * p.crest * 1.85);
+            ctx.drawImage(sprites.starGlint, p.sx - r, p.sy - r, r * 2, r * 2);
+          }
+          if (isPeak && tint > 0.001) {
+            ctx.globalAlpha = Math.min(1, alpha * (1 - p.dof * 0.32)) * tint * 0.66;
+            ctx.drawImage(sprites.climaxDot, p.sx - drawR, p.sy - drawR, drawR * 2, drawR * 2);
+          }
         }
       }
 
       // Pass 3: Suspended 3D Constellation Bokeh Beacons (fly straight past lens during spatial_warp!)
-      const warpStretch = cam.warpIntensity;
+      const warpStretch = cam.warpIntensity + weight * 0.42;
       for (const b of dotBeacons) {
         const bx = wrapMod(b.x - camOffsetX * (0.55 + b.tier * 0.35) + 1400, 2800) - 1400;
         const by =
@@ -795,8 +912,14 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const steps = 84;
       const lenFactor = Math.max(0.75, st.ribbonLength);
       const worldSpanX = Math.max(1300, w * 1.38) * Math.min(1.65, 0.8 + lenFactor * 0.48);
-      const ampY = h * 0.2 * st.ribbonAmplitude * (1 + energy * react * 0.55 + beatPulse * 0.22 * react);
+      const ampY = h * 0.2 * st.ribbonAmplitude * (1 + weight * 0.35) * (1 + energy * react * 0.55 + beatPulse * 0.22 * react);
       const camForwardZ = -cam.z;
+      // Gather the ink below the text. Release the pressure progressively
+      // from left to right, so the stroke unfurls behind the brush tip.
+      const gather = buildup * buildupPower;
+      const writing = Number.isFinite(onsetAge) && releasePower > 0 && releaseAge < 1.65;
+      const brush = releaseAge * 0.81;
+      const split = Math.max(0, weight - afterglow * 0.8);
 
       const build3DRibbon = (
         phase: number,
@@ -804,25 +927,39 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         zWaveAmp: number,
         yOff: number,
         freq: number,
-        parallaxMul: number
+        parallaxMul: number,
+        filament = 0
       ): CurvePt[] => {
         const pts: CurvePt[] = [];
         const shiftZ = wrapMod(camForwardZ * 0.35 * parallaxMul, 620) - 310;
         for (let i = 0; i <= steps; i++) {
           const u = i / steps;
           const rx = (u - 0.5) * worldSpanX - ((cam.x * 0.26 * parallaxMul * depth) % 500);
-          const ry =
+          const open = writing ? waterEase((brush - u) / 0.28) : 1;
+          const pinch = Math.max(gather, (1 - open) * releasePower);
+          const tip = 4 * open * (1 - open) * releasePower;
+          let ry =
             yOff +
             Math.sin(u * Math.PI * 2.1 * freq - t * 0.54 * parallaxMul + phase) * ampY * 0.72 +
             Math.cos(u * Math.PI * 1.25 + t * 0.34 + phase) * ampY * 0.28 -
             cam.y * 0.18 * parallaxMul * depth;
-          const rz =
+          let rz =
             baseZ +
-            Math.cos(u * Math.PI * 1.85 - t * 0.42 + phase * 0.8) * zWaveAmp * depth +
+            Math.cos(u * Math.PI * 1.85 - t * 0.42 + phase * 0.8) * zWaveAmp * depth * (1 + weight * 0.48) +
             shiftZ * 0.35;
+          const kick = bassHit * Math.sin(2 * Math.PI * u + phase);
+          ry += (h * 0.12 - ry) * pinch * 0.58 - (tip * 0.46 + kick * 0.105) * ampY;
+          if (filament) {
+            // Two fine threads wind around the very same 3D stroke, then
+            // sink back into it as the ink dries.
+            const twist = u * Math.PI * 5.2 - t * 0.92;
+            const spread = filament * (open * split + tip * 0.82);
+            ry += Math.sin(twist) * ampY * 0.32 * spread;
+            rz += Math.cos(twist) * 68 * depth * spread + afterglow * 95;
+          }
           const p = projectRelative3D(rx, ry, rz, basis, 120);
           if (p.visible) {
-            pts.push({ x: p.sx, y: p.sy, u, zNorm: Math.max(0.15, Math.min(1.35, p.scale)) });
+            pts.push({ x: p.sx, y: p.sy, u, zNorm: Math.max(0.15, Math.min(1.35, p.scale)) * (1 + 0.42 * tip) });
           }
         }
         return pts;
@@ -837,9 +974,15 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const mainStrand = build3DRibbon(0.35, 110, 240, 12, 1.04, 1.0);
       const subStrand = build3DRibbon(1.9, 170, 220, 48, 0.92, 0.9);
 
-      strokeSmoothCalligraphy(ctx, mainStrand, 15 * sc * (1 + beatPulse * 0.22), pal.beatAccent, (pal.isDark ? 0.1 : 0.12) * st.ribbonOpacity * crossDim, true);
+      if (split > 0.001) {
+        for (let side = -1; side <= 1; side += 2) {
+          const companion = build3DRibbon(0.35, 110, 240, 12, 1.04, 1.0, side);
+          strokeSmoothCalligraphy(ctx, companion, 1.4 * sc, accent, 0.54 * split * st.ribbonOpacity * crossDim, true);
+        }
+      }
+      strokeSmoothCalligraphy(ctx, mainStrand, (15 + 9 * weight) * sc * (1 + beatPulse * 0.22), accent, (pal.isDark ? 0.1 : 0.12) * st.ribbonOpacity * crossDim, true);
       strokeSmoothCalligraphy(ctx, subStrand, 1.5 * sc, pal.ribbonSub, 0.48 * st.ribbonOpacity * crossDim, true);
-      strokeSmoothCalligraphy(ctx, mainStrand, 2.35 * sc, pal.ribbonMain, 0.8 * st.ribbonOpacity * crossDim, true);
+      strokeSmoothCalligraphy(ctx, mainStrand, (2.35 + 1.25 * bassHit) * sc, pal.ribbonMain, 0.8 * st.ribbonOpacity * crossDim, true);
 
       if (depth > 0.2) {
         const nearStrand = build3DRibbon(4.5, -135, 140, 105, 0.78, 1.38);
@@ -911,7 +1054,6 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       sprites: EffectSprites
     ) => {
       const st = settingsRef.current;
-      const pal = paletteRef.current;
       const cam = cameraRef.current;
       const depth = Math.max(0.2, st.spatialDepth);
       const sc = scaleRef.current;
@@ -920,151 +1062,194 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       // In spatial_warp, real camera Z velocity (-cam.velZ) surges starlight forward or backward!
       const warpVelZ = -cam.velZ * 0.85;
       const forwardSpeed =
-        (95 + energy * 240 * react + beatPulse * 195 * react) * st.ribbonSpeed * (0.55 + 0.55 * depth) +
+        (95 + energy * 240 * react + beatPulse * 195 * react) * st.ribbonSpeed * (0.55 + 0.55 * depth) * (1 + 0.72 * weight + 0.48 * onset) +
         warpVelZ;
 
-      const prevCam: CameraPose = {
+      // Wind the field inward, then send a spiral front from deep space
+      // towards the lens. Never bake the displacement into the star seeds.
+      const gather = buildup * buildupPower;
+      const launch = releaseAge < 1.65 ? releasePower : 0;
+      const drift = reducedMotion.matches ? 0 : weight * 0.12 * Math.sin(t * 0.66) - afterglow * 0.14;
+      const trailGain = (1 + weight * 0.85 + onset * 0.35 + bassHit * 0.22) * (1 - 0.5 * gather);
+      // In CSS space a dive has negative velZ. It still moves the stars,
+      // but contributes no radial streak. Ease in the opposite component
+      // through zero instead of reversing the whole trail at a threshold.
+      const retreat = Math.max(0, cam.velZ);
+      const pull = retreat * retreat / (retreat + 50);
+      const exposure = 0.18 * (0.7 + 0.3 * trailGain);
+      const trailDz = (28 + beatPulse * 68 * react) * trailGain - pull * exposure;
+      // buildCameraBasis rotates only. Account for the same lateral parallax
+      // as the heads in world coordinates, without wrapping the tail.
+      const parallax = 0.35 * depth;
+      const panX = cam.velX * parallax * exposure;
+      const panY = cam.velY * parallax * exposure;
+      const prevBasis = buildCameraBasis({
         ...cam,
-        x: cam.x - cam.velX * 0.045,
-        y: cam.y - cam.velY * 0.045,
-        z: cam.z - cam.velZ * 0.045,
-        yaw: cam.yaw - cam.velYaw * 0.055,
-        pitch: cam.pitch - cam.velPitch * 0.055,
-      };
-      const prevBasis = buildCameraBasis(prevCam, w, h, depth);
+        yaw: cam.yaw - cam.velYaw * exposure * 0.4,
+        pitch: cam.pitch - cam.velPitch * exposure * 0.4,
+      }, w, h, depth);
 
       ctx.lineCap = 'round';
-      for (const s of stars) {
+      for (let i = 0; i < (weight > 0 ? stars.length : 190); i++) {
+        const s = stars[i];
         s.z = wrapMod(s.z - dt * forwardSpeed + 260, 1450) - 260;
 
-        const rx = wrapMod(s.x - cam.x * 0.35 * depth + 1300, 2600) - 1300;
-        const ry = wrapMod(s.y - cam.y * 0.35 * depth + 850, 1700) - 850;
+        let rx = wrapMod(s.x - cam.x * parallax + 1300, 2600) - 1300;
+        let ry = wrapMod(s.y - cam.y * parallax + 850, 1700) - 850;
+        let dx = panX, dy = panY;
         const rz = s.z;
+        let front = 0;
+        if (gather || launch || drift) {
+          const near = (1190 - rz) / 1450;
+          if (launch) {
+            const u = waterEase((releaseAge - near * 0.72) / 0.93);
+            front = 4 * u * (1 - u) * launch;
+          }
+          const radius = 1 - 0.27 * gather + 0.22 * front;
+          const turn = (0.25 * gather - 0.18 * front + drift) * (1.15 - near * 0.82);
+          const cos = Math.cos(turn) * radius, sin = Math.sin(turn) * radius;
+          const x = rx;
+          rx = x * cos - ry * sin;
+          ry = x * sin + ry * cos;
+          dx = panX * cos - panY * sin;
+          dy = panX * sin + panY * cos;
+        }
 
-        const curP = projectRelative3D(rx, ry, rz, basis, 380);
+        const curP = projectRelative3D(rx, ry, rz, basis, 380, starHead);
         if (!curP.visible || curP.sx < -60 || curP.sx > w + 60 || curP.sy < -60 || curP.sy > h + 60) continue;
 
-        const trailDz =
-          28 + beatPulse * 68 * react + Math.abs(cam.velZ) * 0.18 + Math.hypot(cam.velX, cam.velY) * 0.08;
-        const prevP = projectRelative3D(rx, ry, rz + (warpVelZ >= -40 ? trailDz : -trailDz), prevBasis, 380);
+        const prevP = projectRelative3D(
+          rx + dx - front * (0.13 * rx + 0.065 * ry), ry + dy - front * (0.13 * ry - 0.065 * rx),
+          rz + trailDz, prevBasis, 380, starTail
+        );
 
         const distNorm = Math.max(0, Math.min(1, 1 - (curP.zCam - 120) / 1650));
         const twinkle = 0.65 + 0.35 * Math.sin(t * 2.4 + s.phase);
-        const alpha = Math.pow(distNorm, 1.15) * twinkle * 0.86 * st.ribbonOpacity * dim;
+        const alpha = Math.pow(distNorm, 1.15) * twinkle * 0.86 * st.ribbonOpacity * dim * (i < 190 ? 1 : weight);
         if (alpha < 0.015) continue;
 
         const r = Math.max(0.75, s.size * curP.scale * 1.15 * sc);
-        const rgb = s.tint ? pal.beatAccent : pal.ribbonMain;
+        const trailColor = s.tint ? sprites.tintedStarTrail : sprites.starTrail;
 
         if (prevP.visible) {
           const segLen = Math.hypot(curP.sx - prevP.sx, curP.sy - prevP.sy);
-          if (segLen > 1.4 && segLen < 240) {
-            ctx.globalAlpha = alpha * 0.62;
+          if (segLen > 1.4) {
+            // Roll off lengths above 180px toward 240px without a hard cut.
+            const extra = segLen - 180;
+            const keep = extra > 0 ? (180 + 60 * extra / (60 + extra)) / segLen : 1;
+            ctx.globalAlpha = alpha * 0.62 * waterEase((segLen - 1.4) / 3) * waterEase((prevP.zCam - 48) / 96);
             ctx.beginPath();
-            ctx.moveTo(prevP.sx, prevP.sy);
+            ctx.moveTo(curP.sx + (prevP.sx - curP.sx) * keep, curP.sy + (prevP.sy - curP.sy) * keep);
             ctx.lineTo(curP.sx, curP.sy);
-            ctx.strokeStyle = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+            ctx.strokeStyle = trailColor;
             ctx.lineWidth = Math.max(0.75, r * 0.78);
             ctx.stroke();
           }
         }
 
-        const drawR = r * 2.8;
+        const drawR = r * 2.8 * (1 + bassHit * distNorm * 0.25);
         ctx.globalAlpha = Math.min(1, alpha);
         ctx.drawImage(s.tint ? sprites.accentDot : sprites.mainDot, curP.sx - drawR, curP.sy - drawR, drawR * 2, drawR * 2);
+        // A handful of stars catch the light at staggered phases. Keep the
+        // longer diffraction spikes out of the lyric band.
+        const sparkle = i % 7 === 0 && weight && twinkle > 0.78
+          ? weight * waterEase((twinkle - 0.78) / 0.22) * waterEase((distNorm - 0.12) / 0.4) *
+            waterEase((Math.abs(curP.sy / h - 0.5) - 0.1) / 0.13) : 0;
+        const glint = Math.max(distNorm > 0.72 && twinkle > 0.72 ? weight * twinkle : 0, front, sparkle);
+        if (glint > 0.001) {
+          const rays = drawR * 1.8 + sc * 24 * sparkle;
+          ctx.globalAlpha = Math.min(0.9, alpha * glint + sparkle * 0.52 * st.ribbonOpacity * dim);
+          ctx.drawImage(sprites.starGlint, curP.sx - rays, curP.sy - rays, rays * 2, rays * 2);
+        }
       }
       ctx.globalAlpha = 1;
     };
 
-    /* ============================================================
-       EFFECT 4: True 3D Gyroscopic Acoustic Rings (空间声环)
-       Rings cycle infinitely past the camera during Z-warp flight!
-       ============================================================ */
+    // The spectrum is carried by the threads themselves. Keep a common
+    // center in both layouts while the strands cross at different depths.
     const drawAcousticRingsEffect = (
-      w: number,
-      h: number,
-      t: number,
-      frequency: Uint8Array,
-      beatPulse: number,
-      dim: number,
-      basis: CameraBasis,
-      sprites: EffectSprites
+      w: number, h: number, t: number, audio: AudioAnalysisFrame, dim: number,
+      basis: CameraBasis, sprites: EffectSprites
     ) => {
       const st = settingsRef.current;
       const pal = paletteRef.current;
-      const cam = cameraRef.current;
-      const depth = Math.max(0.18, st.spatialDepth);
-      const sc = scaleRef.current;
-      const react = st.ribbonAudioReact;
+      const sc = Math.max(0.8, scaleRef.current);
+      const plane = st.lyricStageLayout === 'spatial_plane';
+      const opacity = st.ribbonOpacity * dim;
+      const gather = buildup * buildupPower;
+      const opening = releasePower * ringOpening(releaseAge, 0);
+      const tilt = reducedMotion.matches ? 0 : Math.min(1, st.spatialDepth);
+      const react = Math.min(1.5, st.ribbonAudioReact * st.ribbonAmplitude * 1.38)
+        * (reducedMotion.matches ? 0.3 : 1);
+      acoustic.update(audio.frequency, frameDt, react * (1 + weight * 0.38),
+        bassHit, opening, audio.timeDomain);
+      // Match the 820px / 84vw spatial-plane world and the compact cover
+      // when a drawer is open, without measuring the animated DOM per frame.
+      const halfCover = w < viewportW - 1 ? 114 : 133;
+      const halfWorld = Math.min(410, viewportW * 0.42, w * 0.5 - 42 * sc);
+      const base = plane ? Math.min(halfCover * 1.54, h * 0.295, w * 0.4) : Math.min(w * 0.337, h * 0.278);
+      const radius = base * (1 - 0.067 * gather + 0.045 * opening + 0.026 * bassHit + weight * 0.018);
+      const cx = w * 0.5 - (plane ? Math.max(0, halfWorld - halfCover + 6) : 0);
+      const cy = h * 0.5 - (plane ? 43 * sc + 33 : 14 * sc);
+      const headroom = Math.max(0, (cy - 12) / radius - 1);
+      const ink = `rgb(${sprites.matrixInk})`;
+      const rim = `rgb(${pal.ribbonMain})`;
+      const light = pal.isDark ? `rgb(${accent})` : `rgb(${pal.ribbonSub})`;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(basis.sinR * 0.22 * tilt);
+      ctx.scale(1 - Math.abs(basis.sinY) * 0.055 * tilt, 1 - Math.abs(basis.sinP) * 0.06 * tilt);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
 
-      const ringCount = 7;
-      const segs = 64;
-      const baseR = Math.min(w, h) * 0.36;
-      const camForwardZ = -cam.z * 0.65;
+      const clock = reducedMotion.matches ? 0 : t;
+      const spread = 1 - 0.48 * gather + 0.2 * weight + 0.24 * bassHit;
+      const { x, y } = acoustic;
+      const last = x.length - 1;
+      for (let strand = strandCount - 1; strand >= 0; strand--) {
+        const release = releasePower * ringOpening(releaseAge, strand);
+        acoustic.projectStrand(strand, clock, tilt, basis.sinY * 0.48, basis.sinP * 0.48,
+          spread + 0.25 * release, release, headroom);
 
-      for (let i = 0; i < ringCount; i++) {
-        const u = i / (ringCount - 1);
-        const radius = baseR * (0.48 + u * 0.92) * (1 + beatPulse * 0.065 * react);
-        const tiltX = 0.86 + Math.sin(t * 0.34 + i * 0.85) * 0.32 * depth;
-        const tiltY = Math.cos(t * 0.26 + i * 1.1) * 0.42 * depth;
-        const tiltZ = i * 0.45 + t * 0.12 * (i % 2 === 0 ? 1 : -1);
-        const centerZ =
-          st.cameraMode === 'spatial_warp'
-            ? wrapMod(i * 190 - camForwardZ + 220, 1330) - 220
-            : 180 + (u - 0.5) * 440 * depth - camForwardZ * 0.4;
-        const centerX = -cam.x * 0.14 * (u - 0.4) * depth;
-        const centerY = -cam.y * 0.12 * (u - 0.4) * depth;
-
-        const pts: Array<{ sx: number; sy: number; zCam: number; scale: number; visible: boolean }> = [];
-        for (let k = 0; k <= segs; k++) {
-          const ang = (k / segs) * Math.PI * 2;
-          const bin = Math.min(frequency.length - 1, 3 + ((k * 3 + i * 7) % 52));
-          const amp = ((frequency[bin] ?? 0) / 255) * 28 * react * st.ribbonAmplitude;
-          const waveY = Math.sin(ang * 4 + t * 1.6 + i) * (5 + amp * 0.55);
-          const rNow = radius + amp * 0.8;
-          const rotV = rotateLocal3D([Math.cos(ang) * rNow, waveY, Math.sin(ang) * rNow], tiltX, tiltY, tiltZ);
-          pts.push(projectRelative3D(rotV[0] + centerX, rotV[1] + centerY, rotV[2] + centerZ, basis, 220));
+        // Close on the same midpoint at which the first spline starts. Each
+        // path is stroked once, with no circular base or opaque spectrum fill.
+        const lead = strand === 0 || strand === 3;
+        ctx.beginPath();
+        ctx.moveTo((x[last] + x[0]) * radius / 2, (y[last] + y[0]) * radius / 2);
+        for (let k = 0; k <= last; k++) {
+          const next = k === last ? 0 : k + 1;
+          ctx.quadraticCurveTo(x[k] * radius, y[k] * radius,
+            (x[k] + x[next]) * radius / 2, (y[k] + y[next]) * radius / 2);
         }
+        ctx.closePath();
+        ctx.strokeStyle = lead ? rim : strand % 2 ? ink : light;
+        ctx.lineWidth = Math.max(0.68, (lead ? 1.29 : 0.93) * sc * (1 + 0.17 * bassHit + 0.18 * release));
+        ctx.globalAlpha = opacity * ((lead ? 0.78 : 0.52) + release * 0.17);
+        ctx.stroke();
 
-        const rgb = i % 2 === 0 ? pal.ribbonMain : pal.beatAccent;
-        ctx.lineCap = 'round';
-        ctx.globalAlpha = 1;
-
-        for (let k = 0; k < segs; k++) {
-          const a = pts[k];
-          const b = pts[k + 1];
-          if (!a.visible || !b.visible) continue;
-          const avgScale = (a.scale + b.scale) * 0.5;
-          const depthAlpha = Math.max(0.08, Math.min(1.0, (avgScale - 0.48) * 1.25));
-          const segAlpha = (0.14 + depthAlpha * 0.54 + beatPulse * 0.14) * st.ribbonOpacity * dim;
-
-          ctx.beginPath();
-          ctx.moveTo(a.sx, a.sy);
-          ctx.lineTo(b.sx, b.sy);
-          ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${segAlpha.toFixed(3)})`;
-          ctx.lineWidth = (0.8 + depthAlpha * 1.2) * sc;
-          ctx.stroke();
-        }
-
-        // GPU-blitted orbiting 3D pearls
-        for (let orb = 0; orb < 2; orb++) {
-          const orbAng = t * (0.45 - u * 0.14) * (i % 2 === 0 ? 1 : -1) + i * 1.7 + orb * Math.PI;
-          const rotP = rotateLocal3D(
-            [Math.cos(orbAng) * radius, 0, Math.sin(orbAng) * radius],
-            tiltX,
-            tiltY,
-            tiltZ
-          );
-          const proj = projectRelative3D(rotP[0] + centerX, rotP[1] + centerY, rotP[2] + centerZ, basis, 220);
-          if (!proj.visible) continue;
-          const drawR = (8.5 + beatPulse * 5) * proj.scale * sc;
-          ctx.globalAlpha = Math.min(0.95, (0.35 + proj.scale * 0.5) * st.ribbonOpacity * dim);
-          ctx.drawImage(sprites.accentDot, proj.sx - drawR, proj.sy - drawR, drawR * 2, drawR * 2);
+        if (lead && !reducedMotion.matches) {
+          // Carry a glint along the actual wire, never across the center.
+          const position = (clock * (strand ? 0.078 : 0.096) + strand * 0.18) % 1 * x.length;
+          const k = Math.floor(position), next = (k + 1) % x.length;
+          const gx = x[k] + (x[next] - x[k]) * (position - k);
+          const gy = y[k] + (y[next] - y[k]) * (position - k);
+          const r = (6 + 4 * bassHit + 6 * release) * sc;
+          ctx.globalAlpha = opacity * (0.68 + 0.26 * bassHit);
+          ctx.drawImage(sprites.matrixPeak, gx * radius - r, gy * radius - r, 2 * r, 2 * r);
         }
       }
-      ctx.globalAlpha = 1;
+      ctx.restore();
+      if (plane) {
+        // Protect the caption below the cover and the leading edge of the
+        // text column, including while the 3D plane rocks towards the camera.
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        const r = halfCover;
+        ctx.drawImage(lyricMask, cx - r * 2.45, cy + r * 0.55, r * 4.9, r * 1.65);
+        ctx.drawImage(lyricMask, cx + r * 0.84, cy - r * 2.4, r * 1.78, r * 4.8);
+        ctx.restore();
+      }
     };
-
     /* ============================================================
        EFFECT 5: True 3D Perspective Aurora Curtains (极光波纹)
        ============================================================ */
@@ -1084,25 +1269,45 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const sc = scaleRef.current;
       const react = st.ribbonAudioReact;
 
-      const layers = 11;
+      const layers = weight > 0.001 ? 16 : 11;
       const cols = 48;
       const camForwardZ = -cam.z * 0.65;
+      const gather = buildup * buildupPower;
+      const rising = Number.isFinite(onsetAge) && releasePower > 0 && releaseAge < 2.3;
+      const folds = Math.max(0, weight - afterglow * 0.82);
+      const kickLift = bassHit * Math.min(23, h * 0.026) * st.ribbonAmplitude;
+      const drift = 310 * Math.tanh(cam.x / 1240);
 
       for (let r = layers - 1; r >= 0; r--) {
-        const v = r / (layers - 1);
+        const v = r < 11 ? r / 10 : (r - 10.75) / 5;
         const rz = wrapMod(-40 + v * 920 * (0.65 + 0.35 * depth) - camForwardZ + 120, 1040) - 120;
+        // Cross the depth wrap out of sight rather than popping to the front.
+        const visibility = waterEase((rz + 120) / 76) * waterEase((920 - rz) / 92);
+        if (visibility < 0.002) continue;
         const bin = Math.min(frequency.length - 1, 2 + r * 4);
         const rowEnergy = ((frequency[bin] ?? 0) / 255) * react;
+        // Roll the opening through successive curtains, from the horizon
+        // toward the camera. Leave the nearer folds gathered until it arrives.
+        const unfurl = rising ? waterEase((releaseAge - (1 - v) * 1.25) / 1.04) : 1;
+        const held = Math.max(gather, (1 - unfurl) * releasePower);
+        const lift = 4 * unfurl * (1 - unfurl) * releasePower;
+        const settle = afterglow * (0.25 + v * 0.75);
+        const sweepHeight = Math.min(h, 1080) * 0.22 * lift * st.ribbonAmplitude
+          + kickLift * (1 - 0.58 * v) * (1 - held);
 
         const pts: CurvePt[] = [];
         for (let c = 0; c <= cols; c++) {
           const u = c / cols;
-          const rx = (u - 0.5) * 2350 - ((cam.x * 0.25 * (1.2 - v * 0.6)) % 400);
+          const rx = (u - 0.5) * 2350 - drift * (1.2 - v * 0.6);
           const env = Math.sin(u * Math.PI);
           const ridge =
             Math.sin(u * Math.PI * 3.4 - t * 0.85 + r * 0.58) * (42 + energy * 55 * react) +
-            Math.cos(u * Math.PI * 5.8 + t * 0.52 - r * 0.42) * (18 + rowEnergy * 52 + beatPulse * 24);
-          const ry = 85 + (v - 0.35) * 165 - ridge * env * st.ribbonAmplitude - cam.y * 0.14;
+            Math.cos(u * Math.PI * 5.8 + t * 0.52 - r * 0.42) * (18 + rowEnergy * 52 + beatPulse * 24) + folds * 18 * Math.sin(u * Math.PI * 11.6 - t * 1.4 + r * 0.8);
+          const baseY = 85 + (v - 0.35) * 165 - ridge * env * st.ribbonAmplitude - cam.y * 0.14;
+          // Lift the flanks more than the central text area, then let the
+          // distant curtains float gently back down in the afterglow.
+          const wings = env * (4.28 - 4 * env);
+          const ry = baseY + (136 - baseY) * held * 0.56 - sweepHeight * wings + settle * 48 * env;
           const p = projectRelative3D(rx, ry, rz, basis, 280);
           if (p.visible) {
             pts.push({ x: p.sx, y: p.sy, u, zNorm: Math.max(0.25, Math.min(1.25, p.scale)) });
@@ -1110,16 +1315,19 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         }
 
         if (pts.length < 4) continue;
+        extendProjectedStrip(pts, basis.cx * 2);
         const depthFade = Math.sin(v * Math.PI) * 0.8 + 0.2;
-        const baseAlpha = (0.14 + depthFade * 0.44 + rowEnergy * 0.18) * st.ribbonOpacity * dim;
+        const baseAlpha = (0.14 + depthFade * 0.44 + rowEnergy * 0.18) * st.ribbonOpacity * dim *
+          (r < 11 ? 1 : folds) * (1 - 0.24 * held) * visibility;
         const isHero = r === 4 || r === 5;
         const rgb = r % 3 === 0 ? pal.beatAccent : isHero ? pal.ribbonMain : pal.ribbonSub;
 
         const smooth = smoothCurvePoints(pts, 1);
         const minY = smooth.reduce((acc, p) => Math.min(acc, p.y), h);
-        const curtainDrop = 80 * (1.2 - v * 0.65) * sc;
+        const curtainDrop = 80 * (1.2 - v * 0.65) * sc * (1 + weight * 0.6 - held * 0.48 + lift * 0.86 + settle * 0.28);
         const grad = ctx.createLinearGradient(0, minY, 0, minY + curtainDrop * 2.0);
-        grad.addColorStop(0, `rgba(${pal.beatAccent[0]}, ${pal.beatAccent[1]}, ${pal.beatAccent[2]}, ${(baseAlpha * (pal.isDark ? 0.24 : 0.16)).toFixed(3)})`);
+        grad.addColorStop(0, `rgba(${accent.join(',')}, ${(baseAlpha * (pal.isDark ? 0.24 : 0.16)).toFixed(3)})`);
+        if (weight > 0.001) grad.addColorStop(0.48, `rgba(${pal.beatAccent.join(',')}, ${baseAlpha * (pal.isDark ? 0.125 : 0.083)})`);
         grad.addColorStop(1, `rgba(${pal.beatAccent[0]}, ${pal.beatAccent[1]}, ${pal.beatAccent[2]}, 0)`);
 
         ctx.beginPath();
@@ -1132,6 +1340,20 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         ctx.fill();
 
         strokeSmoothCalligraphy(ctx, pts, (isHero ? 2.1 : 1.15) * sc, rgb, baseAlpha, true);
+        if (lift > 0.01) {
+          // Stretch the cached glow down the two illuminated folds. Vary
+          // placement by row, never by frame, so each shaft stays attached.
+          const width = (26 + 18 * lift) * sc;
+          const height = curtainDrop * 1.32;
+          const offset = 0.19 + (r % 5) * 0.023;
+          for (let side = -1; side <= 1; side += 2) {
+            const point = smooth[Math.round((0.5 + side * offset) * (smooth.length - 1))];
+            const edge = Math.min(1, Math.abs(point.x - basis.cx) / Math.max(1, basis.cx * 0.32));
+            ctx.globalAlpha = Math.min(1, baseAlpha * lift * edge * (pal.isDark ? 0.84 : 0.48));
+            ctx.drawImage(spritesRef.current!.climaxHalo, point.x - width / 2, point.y - height * 0.24, width, height);
+          }
+          ctx.globalAlpha = 1;
+        }
       }
     };
 
@@ -1179,10 +1401,10 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const voiceRate = voiceTarget > gratingVoice ? 28 : 12;
       gratingVoice += (voiceTarget - gratingVoice) * (1 - Math.exp(-dt * voiceRate));
       gratingVoiceAverage += (gratingVoice - gratingVoiceAverage) * (1 - Math.exp(-dt * 2.6));
-      const accent = gratingVoice - gratingVoiceAverage;
+      const vocalAccent = gratingVoice - gratingVoiceAverage;
       sinceVocalRipple += dt;
-      if (accent < 0.012) vocalArmed = true;
-      const vocalOnset = voiceTarget > 0.12 && accent > 0.045 && vocalArmed && sinceVocalRipple >= 0.2;
+      if (vocalAccent < 0.012) vocalArmed = true;
+      const vocalOnset = voiceTarget > 0.12 && vocalAccent > 0.045 && vocalArmed && sinceVocalRipple >= 0.2;
       const vocalSide = nextVocalSide;
       if (vocalOnset) {
         vocalArmed = false;
@@ -1192,20 +1414,26 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
 
       const leftYFrac = 0.5 + Math.sin(t * 0.34) * 0.08;
       const rightYFrac = 0.5 + Math.cos(t * 0.31) * 0.08;
+      const intro = gratingEntrance(audio.buildupRemaining, buildup, buildupPower,
+        releaseAge, releasePower, lastGlassAge);
+      lastGlassAge = intro.age;
+      const { gather, travel, opening, burst, front } = intro;
+      const stereo = intro.entry || (intro.age >= 0 && weight > 0.1 && beatPulse > 0.72 && t - lastStereoBeat > 0.28);
+      if (stereo) lastStereoBeat = t;
       for (const side of GRATING_SIDES) {
         const left = side === 0;
         const band = left ? leftBand : rightBand;
         const elapsed = t - lastGratingRippleT[side];
         let kind: GratingRippleKind;
         if (vocalOnset && side === vocalSide) kind = 'vocal';
-        else if (band > (left ? 0.28 : 0.26) && elapsed > (left ? 0.62 : 0.68)) kind = 'band';
+        else if (stereo || (band > (left ? 0.28 : 0.26) && elapsed > (left ? 0.62 - 0.34 * weight : 0.68 - 0.40 * weight))) kind = 'band';
         else if (elapsed > (left ? 2.35 : 2.55)) kind = 'ambient';
         else continue;
 
         lastGratingRippleT[side] = t;
         gratingRippleSeq++;
         const intensity = kind === 'vocal'
-          ? Math.min(1.22, 0.45 + gratingVoice + accent * 0.55)
+          ? Math.min(1.22, 0.45 + gratingVoice + vocalAccent * 0.55)
           : Math.min(1.22, 0.36 + band * (left ? 1.15 : 1.25) + beatPulse * (left ? 0.35 : 0.28) * react);
         const alternateTint = gratingRippleSeq % 2 === 0;
         gratingRipples.push({
@@ -1214,12 +1442,12 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           radius: 0.015,
           maxRadius: 1.05 + intensity * 0.34,
           speed: ((left ? 0.22 : 0.21) + intensity * 0.16) * Math.max(0.45, st.ribbonSpeed) * GRATING_WAVES[kind].speed,
-          strength: intensity,
+          strength: intensity + (stereo ? 0.42 * (intro.entry ? releasePower : weight) : 0),
           colorSlot: kind === 'vocal' ? 5 : left ? (alternateTint ? 1 : 0) : (alternateTint ? 3 : 4),
         });
       }
 
-      while (gratingRipples.length > 10) gratingRipples.shift();
+      while (gratingRipples.length > 10 + Math.round(8 * weight)) gratingRipples.shift();
       for (let i = gratingRipples.length - 1; i >= 0; i--) {
         gratingRipples[i].radius += dt * gratingRipples[i].speed;
         if (gratingRipples[i].radius >= gratingRipples[i].maxRadius) {
@@ -1231,44 +1459,26 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const fw = gratingFieldCanvas.width;
       const fh = gratingFieldCanvas.height;
 
-      // Blend signature iridescent optical-grating palette subtly with current album accent
-      const mixAlbum = (base: [number, number, number], weight: number): [number, number, number] => [
-        Math.round(base[0] * (1 - weight) + pal.beatAccent[0] * weight),
-        Math.round(base[1] * (1 - weight) + pal.beatAccent[1] * weight),
-        Math.round(base[2] * (1 - weight) + pal.beatAccent[2] * weight),
-      ];
+      // The two wavefronts meet on the downbeat, then cross and exchange
+      // colours. Keep their paths on the playback clock, independent of the
+      // user's ribbon speed and the intensity of a particular refrain.
+      const radiance = Math.max(gather, burst);
+      const focusY = 0.46 + Math.sin(t * 0.26) * 0.04;
+      const sustain = Math.min(1, weight + afterglow * 0.68) * waterEase(intro.age / 0.42);
+      const spread = 1 - gather * 0.34 + burst * opening * 0.24 + sustain * 0.09;
 
-      const paletteSlots: Array<[number, number, number]> = isDark
-        ? [
-            mixAlbum([64, 134, 252], 0.20), // luminous cobalt-azure
-            mixAlbum([30, 224, 194], 0.14), // vibrant aurora emerald-teal
-            mixAlbum([42, 56, 158], 0.22),  // deep midnight indigo
-            mixAlbum([156, 92, 248], 0.18), // radiant orchid violet
-            mixAlbum([242, 184, 188], 0.16), // warm champagne-rose horizon
-            mixAlbum([206, 158, 246], 0.18), // soft iris lavender
-          ]
-        : [
-            mixAlbum([94, 150, 250], 0.20), // airy cerulean blue
-            mixAlbum([46, 218, 200], 0.14), // fresh aqua mint-teal
-            mixAlbum([86, 108, 216], 0.22), // crisp periwinkle indigo
-            mixAlbum([164, 114, 248], 0.18), // pastel orchid violet
-            mixAlbum([250, 206, 184], 0.14), // warm champagne peach glow
-            mixAlbum([240, 182, 226], 0.16), // luminous pearl-blush rose
-          ];
-
-      // 1. Render smooth multi-chromatic flowing light field onto offscreen buffer
-      const bgGrad = gratingFieldCtx.createLinearGradient(0, 0, fw, fh);
-      if (isDark) {
-        bgGrad.addColorStop(0, 'rgb(20, 34, 84)');
-        bgGrad.addColorStop(0.35, 'rgb(22, 52, 108)');
-        bgGrad.addColorStop(0.68, 'rgb(42, 32, 98)');
-        bgGrad.addColorStop(1, 'rgb(64, 48, 86)');
-      } else {
-        bgGrad.addColorStop(0, 'rgb(132, 162, 234)');
-        bgGrad.addColorStop(0.35, 'rgb(134, 202, 236)');
-        bgGrad.addColorStop(0.68, 'rgb(188, 168, 238)');
-        bgGrad.addColorStop(1, 'rgb(248, 214, 202)');
+      // Keep the glass shadows neutral and the two sides spectrally distinct.
+      // Album warmth belongs in the amber edge light, not every pigment.
+      const paletteSlots = sprites.glassColors;
+      if (!gratingBase || gratingDark !== isDark) {
+        gratingDark = isDark;
+        gratingBase = gratingFieldCtx.createLinearGradient(0, 0, fw, fh);
+        gratingBase.addColorStop(0, isDark ? '#030e1c' : '#639cce');
+        gratingBase.addColorStop(0.34, isDark ? '#061d3d' : '#80bbc8');
+        gratingBase.addColorStop(0.64, isDark ? '#0e0d2b' : '#988ac8');
+        gratingBase.addColorStop(1, isDark ? '#271128' : '#e3a486');
       }
+      const bgGrad = gratingBase;
       gratingFieldCtx.globalCompositeOperation = 'source-over';
       gratingFieldCtx.fillStyle = bgGrad;
       gratingFieldCtx.fillRect(0, 0, fw, fh);
@@ -1276,31 +1486,33 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const camParallaxX = -cam.x * 0.00024 * depth + cam.yaw * 0.18;
       const camParallaxY = -cam.y * 0.0002 * depth + cam.pitch * 0.14;
 
-      gratingFieldCtx.globalCompositeOperation = isDark ? 'screen' : 'lighter';
+      // Paint the colored plumes normally. Additive blending here bleached
+      // overlapping colors and let brown cover light muddy the dark gaps.
       for (const pl of gratingPlumes) {
         const bin = Math.min(frequency.length - 1, pl.bandIdx);
         const bandAmp = ((frequency[bin] ?? 0) / 255) * react;
-        const cx =
+        const baseX =
           (pl.xFrac +
             Math.sin(t * pl.speed + pl.phase) * pl.driftX * st.ribbonAmplitude +
             camParallaxX) *
           fw;
+        const cx = fw * 0.5 + (baseX - fw * 0.5) * spread;
         const cy =
           (pl.yFrac +
             Math.cos(t * pl.speed * 0.85 + pl.phase) * pl.driftY * st.ribbonAmplitude +
             camParallaxY) *
           fh;
-        const rx = pl.rxFrac * fw * (0.94 + bandAmp * 0.22);
+        const rx = pl.rxFrac * fw * (0.76 + bandAmp * 0.19) * (1 - 0.32 * gather);
         const ry = pl.ryFrac * fh * (0.96 + gratingSmoothEnergy * 0.16);
         const col = paletteSlots[pl.colorSlot];
-        const peakA = (isDark ? 0.84 : 0.52) * (0.88 + bandAmp * 0.28);
+        const peakA = Math.min(0.96, (isDark ? 0.93 : 0.74) * (0.9 + bandAmp * 0.28)) * (1 - 0.57 * gather);
 
         gratingFieldCtx.save();
         gratingFieldCtx.translate(cx, cy);
         gratingFieldCtx.scale(1, ry / Math.max(1, rx));
         const g = gratingFieldCtx.createRadialGradient(0, 0, 0, 0, 0, rx);
         g.addColorStop(0, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${peakA.toFixed(3)})`);
-        g.addColorStop(0.48, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(peakA * 0.5).toFixed(3)})`);
+        g.addColorStop(0.46, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(peakA * 0.56).toFixed(3)})`);
         g.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
         gratingFieldCtx.fillStyle = g;
         gratingFieldCtx.fillRect(-rx, -rx, rx * 2, rx * 2);
@@ -1308,6 +1520,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       }
 
       // 1B. Paint Left & Right Acoustic Wave-Emitter Halos + Soft Feathered Circular Ripples BEHIND the Fluted Glass!
+      gratingFieldCtx.globalCompositeOperation = 'screen';
       const aspectScaleY = (fh / Math.max(1, fw)) * (w / Math.max(1, h));
       const drawEmitterGlow = (ex: number, ey: number, amp: number, col: [number, number, number]) => {
         const er = fw * (0.14 + amp * 0.16);
@@ -1325,7 +1538,8 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       for (const rp of gratingRipples) {
         const prog = rp.radius / rp.maxRadius;
         const profile = GRATING_WAVES[rp.kind];
-        const fade = Math.pow(Math.max(0, 1 - prog), 1.45) * rp.strength * profile.opacity;
+        const vocalGain = rp.kind === 'vocal' ? 1 + 0.6 * sustain : 1 - 0.22 * weight;
+        const fade = Math.pow(Math.max(0, 1 - prog), 1.45) * rp.strength * profile.opacity * vocalGain;
         if (fade < 0.03) continue;
         const ox = rp.side === 0 ? 0 : fw;
         const oy = rp.yFrac * fh;
@@ -1340,13 +1554,13 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         gratingFieldCtx.translate(ox, oy);
         gratingFieldCtx.scale(1, aspectScaleY);
         const ringGrad = gratingFieldCtx.createRadialGradient(0, 0, rIn, 0, 0, rOut);
-        const peakA = Math.min(isDark ? 0.68 : 0.42, fade * (isDark ? 0.52 : 0.30));
+        const peakA = Math.min(isDark ? 0.57 : 0.42, fade * (isDark ? 0.42 : 0.30));
         ringGrad.addColorStop(0, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
         ringGrad.addColorStop(0.36, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(peakA * 0.72).toFixed(3)})`);
         ringGrad.addColorStop(
           0.52,
           isDark
-            ? `rgba(${Math.min(255, col[0] + 70)}, ${Math.min(255, col[1] + 70)}, ${Math.min(255, col[2] + 70)}, ${peakA.toFixed(3)})`
+            ? `rgba(${Math.min(255, col[0] + 28)}, ${Math.min(255, col[1] + 28)}, ${Math.min(255, col[2] + 28)}, ${peakA.toFixed(3)})`
             : `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(peakA * 0.92).toFixed(3)})`
         );
         ringGrad.addColorStop(0.72, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(peakA * 0.45).toFixed(3)})`);
@@ -1359,13 +1573,72 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       }
       gratingFieldCtx.globalCompositeOperation = 'source-over';
 
+      // Dispersion belongs behind the glass. A narrow pearl crest splits into
+      // a teal/violet leading edge and a second, softer, rose-coloured fringe.
+      // The two gradients are confined to the small light field (180 x 102).
+      if (radiance > 0.001 || sustain > 0.001) {
+        const field = gratingFieldCtx;
+        field.save();
+        field.globalAlpha = Math.min(0.62, (isDark ? 0.47 : 0.30) * gather + 0.17 * sustain);
+        field.fillStyle = isDark ? '#060d28' : '#687bb8';
+        field.fillRect(0, 0, fw, fh);
+        if (radiance > 0.001) {
+          const radius = fw * 0.67;
+          const width = fw * (0.135 + (travel < 1 ? 0.19 * opening : 0));
+          for (const side of GRATING_SIDES) {
+            const dir = side === 0 ? 1 : -1;
+            const rim = paletteSlots[side === 0 ? 1 : 3].join(',');
+            const wake = paletteSlots[side === 0 ? 0 : 4].join(',');
+            const band = field.createRadialGradient(0, 0, radius - width * 0.68, 0, 0, radius + width * 0.32);
+            band.addColorStop(0, `rgba(${wake},0)`);
+            band.addColorStop(0.22, `rgba(${wake},0.55)`);
+            band.addColorStop(0.37, 'rgba(48,44,147,0.32)');
+            band.addColorStop(0.54, `rgba(${rim},0.96)`);
+            band.addColorStop(0.68, side === 0 ? '#bafaf7' : '#ffe0ec');
+            band.addColorStop(0.75, `rgba(${wake},0.91)`);
+            band.addColorStop(0.84, `rgba(${rim},0.52)`);
+            band.addColorStop(1, `rgba(${rim},0)`);
+            field.save();
+            field.translate(fw * 0.5 + dir * (fw * front - radius), fh * focusY);
+            field.scale(dir, (fh * 0.77) / radius);
+            field.globalAlpha = radiance * (isDark ? 0.92 : 0.78);
+            field.fillStyle = band;
+            field.fillRect(0, -radius, radius + width, radius * 2);
+            field.restore();
+          }
+        }
+        // Keep a soft spectral reflection on the flanks. Voice shapes its
+        // height during the refrain, then the two reflections drift apart.
+        field.globalCompositeOperation = 'screen';
+        for (const side of GRATING_SIDES) {
+          const x = (0.5 + (side === 0 ? -1 : 1) * (0.44 - 0.115 * sustain)) * fw;
+          const y = (side === 0 ? leftYFrac : rightYFrac) * fh;
+          const height = fh * (0.5 + Math.min(0.28, gratingVoice * 0.28) + 0.25 * afterglow);
+          field.globalAlpha = (isDark ? 0.44 : 0.24) * sustain;
+          field.drawImage(sprites.edgeEmitters[side], x - fw * 0.17, y - height, fw * 0.34, height * 2);
+          // A split reflection follows the voice between the outer ribs. Keep
+          // both highlights behind the glass and clear of the lyric cushion.
+          const voice = Math.min(1, gratingVoice) * weight;
+          if (voice > 0.02) {
+            const fringe = x + (side === 0 ? 1 : -1) * fw * (0.035 + 0.065 * voice);
+            field.globalAlpha = voice * (isDark ? 0.58 : 0.39);
+            field.drawImage(sprites.edgeEmitters[side === 0 ? 1 : 0],
+              fringe - fw * 0.027, y - height * 0.48, fw * 0.054, height * 0.96);
+          }
+        }
+        const focus = radiance * Math.max(0, 1 - Math.abs(front) / 0.22);
+        field.globalAlpha = 0.7 * focus;
+        field.drawImage(sprites.climaxHalo, fw * 0.22, fh * (focusY - 0.42), fw * 0.56, fh * 0.84);
+        field.restore();
+      }
+
       // 2. Project the light field through vertical cylindrical fluted glass ribs (with per-rib ripple optical distortion!)
       const zScale = Math.max(0.84, Math.min(1.22, 1 - cam.z * 0.00032 * depth));
       const baseRibW = Math.max(22, Math.min(36, w / 46)) * zScale;
       const ribShiftX = wrapMod(-cam.x * 0.08 * depth, baseRibW);
       const ribCount = Math.ceil((w + baseRibW * 2) / baseRibW);
 
-      const masterAlpha = Math.min(0.95, (isDark ? 0.82 : 0.88) * st.ribbonOpacity * dim);
+      const masterAlpha = Math.min(1, (isDark ? 1.06 : 0.95) * st.ribbonOpacity * dim);
       if (masterAlpha < 0.015) return;
 
       ctx.save();
@@ -1392,11 +1665,19 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
             const wavePhase = Math.cos((delta / bandW) * Math.PI * 0.5);
             const slope = Math.sin((delta / bandW) * Math.PI);
             const dir = rp.side === 0 ? 1 : -1;
-            rippleBend += slope * env * dir * 5.8 * st.ribbonAmplitude;
+            rippleBend += slope * env * dir * 5.8 * st.ribbonAmplitude * (1 + weight * 0.5);
             rippleBoost += wavePhase * env * 0.42;
           }
         }
 
+        const distance = Math.abs(u - 0.5) - Math.abs(front);
+        const lens = radiance * Math.max(0, 1 - Math.abs(distance) / 0.14);
+        if (lens > 0) {
+          // Hold the focal ribs together while the crest passes through.
+          rippleBend *= 1 - lens * 0.82;
+          rippleBend += Math.sign(u - 0.5) * distance * 86 * lens;
+          rippleBoost += lens * 0.48;
+        }
         const refractWave =
           Math.sin(u * Math.PI * 4.0 - t * 0.52 + cam.yaw * 2.4) * 3.4 * st.ribbonAmplitude +
           Math.cos(i * 0.55 + t * 0.3) * 1.3 +
@@ -1418,32 +1699,38 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         );
 
         ctx.drawImage(sprites.flutedRibOverlay, rx, 0, baseRibW + 0.4, h);
+        // Low notes skim a pair of ridges. Leave the wider vocal waves intact.
+        const glint = bassHit * crestAt(Math.abs(u - 0.5), 0.22 + 0.23 * bassHit, 0.07);
+        if (lens + glint > 0.02) {
+          const ridge = Math.max(2, baseRibW * 0.19);
+          ctx.globalAlpha = masterAlpha * Math.min(0.88, lens * 0.75 + glint * 0.65);
+          ctx.drawImage(sprites.edgeEmitters[front * (u - 0.5) > 0 ? 0 : 1],
+            rx - ridge * 0.5, (focusY - 0.48) * h, ridge, h * 0.96);
+          ctx.globalAlpha = masterAlpha;
+        }
       }
 
       // 2B. Soft Left & Right Edge Acoustic Emitter Aura Glows (ripples remain 100% physically refracted inside the flutes!)
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      const drawEdgeEmitterNode = (side: 0 | 1, yFrac: number, amp: number, col: [number, number, number]) => {
+      const drawEdgeEmitterNode = (side: 0 | 1, yFrac: number, amp: number) => {
         const ex = side === 0 ? 0 : w;
         const ey = yFrac * h;
         const outerR = (58 + amp * 92) * sc;
-        const g = ctx.createRadialGradient(ex, ey, 0, ex, ey, outerR);
         const a = Math.min(0.68, (isDark ? 0.28 : 0.22) + amp * 0.42) * st.ribbonOpacity * dim;
-        g.addColorStop(0, `rgba(255, 255, 255, ${(a * 0.92).toFixed(3)})`);
-        g.addColorStop(0.26, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${(a * 0.62).toFixed(3)})`);
-        g.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
-        ctx.fillStyle = g;
-        ctx.fillRect(ex - outerR, ey - outerR, outerR * 2, outerR * 2);
+        ctx.globalAlpha = a * masterAlpha * (1 - 0.82 * gather);
+        ctx.drawImage(sprites.edgeEmitters[side], ex - outerR, ey - outerR, outerR * 2, outerR * 2);
       };
-      drawEdgeEmitterNode(0, leftYFrac, gratingLeftSmooth, paletteSlots[1]);
-      drawEdgeEmitterNode(1, rightYFrac, gratingRightSmooth, paletteSlots[3]);
+      drawEdgeEmitterNode(0, leftYFrac, gratingLeftSmooth);
+      drawEdgeEmitterNode(1, rightYFrac, gratingRightSmooth);
       ctx.restore();
 
       // 3. Soft diagonal optical sheen gliding slowly across the fluted glass ridges
-      const sheenX = ((t * 0.065 + 0.25 + cam.yaw * 0.2) % 1.6) * w - w * 0.3;
+      gratingSheenAdvance = (gratingSheenAdvance + dt * weight * 0.045) % 1.6;
+      const sheenX = ((t * 0.065 + gratingSheenAdvance + 0.25 + cam.yaw * 0.2) % 1.6) * w - w * 0.3;
       const sheenW = w * 0.38;
       const sheenGrad = ctx.createLinearGradient(sheenX - sheenW * 0.5, 0, sheenX + sheenW * 0.5, h * 0.35);
-      const sheenA = (isDark ? 0.09 : 0.16) * breath;
+      const sheenA = (isDark ? 0.065 : 0.13) * breath * (1 - 0.8 * gather + 0.5 * afterglow);
       sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
       sheenGrad.addColorStop(0.5, `rgba(255, 255, 255, ${sheenA.toFixed(3)})`);
       sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
@@ -1453,25 +1740,21 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
 
       // 4. Subtle center lyric-sanctuary cushion so foreground typography always reads effortlessly
       ctx.globalCompositeOperation = 'source-over';
-      const cushion = ctx.createRadialGradient(
-        w * 0.5,
-        h * 0.5,
-        Math.min(w, h) * 0.06,
-        w * 0.5,
-        h * 0.5,
-        Math.max(w, h) * 0.68
-      );
-      if (isDark) {
-        cushion.addColorStop(0, 'rgba(8, 12, 24, 0.26)');
-        cushion.addColorStop(0.55, 'rgba(8, 12, 24, 0.10)');
-        cushion.addColorStop(1, 'rgba(6, 10, 20, 0.30)');
-      } else {
-        cushion.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
-        cushion.addColorStop(0.55, 'rgba(255, 255, 255, 0.06)');
-        cushion.addColorStop(1, 'rgba(244, 248, 255, 0.12)');
+      if (!cushionCache || cushionCache.w !== w || cushionCache.h !== h || cushionCache.dark !== isDark) {
+        const mask = document.createElement('canvas');
+        const scale = 256 / Math.max(w, h);
+        const mw = mask.width = Math.max(1, Math.round(w * scale));
+        const mh = mask.height = Math.max(1, Math.round(h * scale));
+        const g = mask.getContext('2d')!;
+        const cushion = g.createRadialGradient(mw / 2, mh / 2, Math.min(mw, mh) * 0.06, mw / 2, mh / 2, 256 * 0.68);
+        cushion.addColorStop(0, isDark ? 'rgba(8,12,24,0.26)' : 'rgba(255,255,255,0.22)');
+        cushion.addColorStop(0.55, isDark ? 'rgba(8,12,24,0.10)' : 'rgba(255,255,255,0.06)');
+        cushion.addColorStop(1, isDark ? 'rgba(6,10,20,0.30)' : 'rgba(244,248,255,0.12)');
+        g.fillStyle = cushion;
+        g.fillRect(0, 0, mw, mh);
+        cushionCache = { w, h, dark: isDark, canvas: mask };
       }
-      ctx.fillStyle = cushion;
-      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(cushionCache.canvas, 0, 0, w, h);
       ctx.restore();
     };
 
@@ -1481,6 +1764,19 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
        horizon, drum-beat concentric 3D acoustic ripples, optical
        water caustic shimmer lines, and dancing surface glints!
        ============================================================ */
+    // The wave travels in the same X/Z plane as the smaller ripples. Reuse
+    // the unit circle and projection buffer throughout the performance.
+    const waterCrest = Array.from({ length: 193 }, (_, i) => {
+      const angle = i * Math.PI / 96;
+      return { x: Math.cos(angle), z: Math.sin(angle), phase: angle * 11 };
+    });
+    const waterPoint = { ...starHead };
+    const waterLine = Array.from({ length: 45 }, () => ({ x: 0, y: 0 }));
+    let waterRimPaint: {
+      height: number; palette: PaletteColors;
+      underside: CanvasGradient; body: CanvasGradient; edge: CanvasGradient;
+    } | undefined;
+    let stillness = 0;
     const drawWaterRipplesEffect = (
       w: number,
       h: number,
@@ -1501,13 +1797,51 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const react = st.ribbonAudioReact;
       const isDark = pal.isDark;
 
-      const planeY = h * 0.25 + 32 - cam.y * 0.16 * depth;
+      const sweep = releasePower > 0 ? Math.min(1, releaseAge / WATER_SWEEP_SECONDS) : 1;
+      const pressure = buildup * buildupPower;
+      const pulse = releasePower * (1 - waterEase((sweep - 0.43) / 0.57));
+      const detail = 1 - stillness * 0.95;
+      const tide = Math.max(weight, afterglow);
+      // A long spatial-warp shot can carry the origin several screens away.
+      // Settle the water under the lyrics without changing the lyric camera.
+      const focus = reducedMotion.matches ? 0 : waterEase(Math.max(pressure, pulse, tide) * 2);
+      if (focus > 0) {
+        basis = buildCameraBasis({
+          ...cam,
+          yaw: cam.yaw + (14 * Math.tanh(cam.yaw / 14) - cam.yaw) * focus,
+          pitch: cam.pitch + (4 * Math.tanh(cam.pitch / 4) - cam.pitch) * focus,
+        }, w, h, st.spatialDepth);
+      }
+      const planeY = h * 0.25 + 32 - cam.y * 0.16 * depth * (1 - focus);
       const camForwardZ = -cam.z * 0.55;
+      const originX = -Math.tanh(cam.x / 440) * w * 0.043;
+      const originZ = basis.focal * 0.32;
+      const radius = Math.max(w * 0.94, h * 0.84) * (1 - Math.pow(1 - sweep, 2.45));
+      const crest = pulse * waterEase(sweep / 0.034);
+      const lift = crest * 11 * sc;
 
-      // Spawn new 3D water droplets on drum beats or calm periodic droplets
-      const beatSpawn = beatPulse > 0.48 && t - lastWaterDropT > 0.42;
+      // Let the impact ring clear the still water before the first swell.
+      // All lines, rings and glints share the same two travelling waves.
+      const swell = Math.max(0, tide - afterglow * 0.28) * waterEase(detail);
+      const seaHeight = Math.min(1.25, st.ribbonAmplitude) * (
+        Math.min(82, h * 0.105) * swell + Math.min(11, h * 0.015) * bassHit * detail
+      );
+      const projectWater = (x: number, z: number, ripple: number) => {
+        if (seaHeight < 0.02) return projectRelative3D(x, planeY + ripple, z, basis, 280, waterPoint);
+        // A long, shoreward Gerstner swell and a smaller oblique wave. The
+        // orbital displacement compresses the crest and widens the trough.
+        const phase = 0.0057 * x + 0.0051 * z + 1.68 * t;
+        const height = seaHeight * (1 - 0.54 * waterEase(z / 1060));
+        const rise = height * (0.86 * Math.sin(phase) + 0.24 * Math.sin(0.0091 * x - 0.0069 * z - 2.16 * t));
+        const drift = height * Math.cos(phase);
+        return projectRelative3D(x + 0.57 * drift, planeY + ripple - rise, z + 0.51 * drift, basis, 280, waterPoint);
+      };
+
+      // Leave the initial impact alone. Let the smaller beat drops rejoin
+      // only once the leading crest is approaching the frame edges.
+      const beatSpawn = (beatPulse > 0.48 || bassStrike) && t - lastWaterDropT > 0.42 - 0.24 * weight;
       const calmSpawn = t - lastWaterDropT > 1.75;
-      if (beatSpawn || calmSpawn) {
+      if (stillness < 0.33 && (beatSpawn || calmSpawn)) {
         lastWaterDropT = t;
         waterDropCounter += 1;
         // Golden-angle distribution across left/center/right water plane
@@ -1519,9 +1853,9 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           age: 0,
           maxAge: 3.4 + (waterDropCounter % 3) * 0.5,
           maxRadius: 280 + (beatSpawn ? 145 : 70) * st.ribbonAmplitude,
-          strength: beatSpawn ? Math.min(1.15, 0.72 + beatPulse * 0.45) : 0.62,
+          strength: beatSpawn ? Math.min(1.15, 0.72 + Math.max(beatPulse, bassHit) * 0.45) : 0.62,
         });
-        if (waterDrops.length > 7) waterDrops.shift();
+        while (waterDrops.length > 7 + Math.round(7 * weight)) waterDrops.shift();
       }
       for (let i = waterDrops.length - 1; i >= 0; i--) {
         waterDrops[i].age += dt * (0.85 + energy * 0.35 * react);
@@ -1532,11 +1866,12 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const horizonProj = projectRelative3D(0, planeY, 1080, basis, 280);
       if (horizonProj.visible) {
         const hy = horizonProj.sy;
-        const bandH = Math.max(80, h * 0.22);
+        const bandH = Math.max(80, h * 0.22) * (1 + tide * 0.5 - 0.6 * pressure + 0.3 * crest);
         const hGrad = ctx.createLinearGradient(0, hy - bandH * 0.55, 0, hy + bandH);
-        const hA = (isDark ? 0.2 : 0.14) * (0.75 + energy * 0.45 * react + beatPulse * 0.2) * st.ribbonOpacity * dim;
+        const hA = (isDark ? 0.2 : 0.14) * (0.75 + energy * 0.45 * react + beatPulse * 0.2) *
+          st.ribbonOpacity * dim * (1 - 0.52 * pressure + 0.54 * crest + 0.32 * afterglow);
         hGrad.addColorStop(0, `rgba(${pal.beatAccent[0]}, ${pal.beatAccent[1]}, ${pal.beatAccent[2]}, 0)`);
-        hGrad.addColorStop(0.45, `rgba(${pal.beatAccent[0]}, ${pal.beatAccent[1]}, ${pal.beatAccent[2]}, ${hA.toFixed(3)})`);
+        hGrad.addColorStop(0.45, `rgba(${accent.join(',')}, ${hA.toFixed(3)})`);
         hGrad.addColorStop(1, `rgba(${pal.mistPrimary[0]}, ${pal.mistPrimary[1]}, ${pal.mistPrimary[2]}, 0)`);
         ctx.fillStyle = hGrad;
         ctx.fillRect(0, hy - bandH * 0.55, w, bandH * 1.55);
@@ -1544,7 +1879,8 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
 
       // 2. 18 Receding 3D Liquid Wave Shimmer Lines (subtle caustic topography across the water surface)
       const waveRows = 18;
-      const waveCols = 44;
+      const waveCols = waterLine.length - 1;
+      const waterDrift = 290 * Math.tanh(cam.x * depth / 830);
       ctx.lineCap = 'round';
       for (let r = waveRows - 1; r >= 0; r--) {
         const v = r / (waveRows - 1);
@@ -1554,39 +1890,49 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         const rowAmp = ((frequency[bin] ?? 0) / 255) * react;
 
         const zNorm = Math.max(0.08, Math.min(1, 1 - rz / 1060));
-        const rowAlpha = (0.06 + zNorm * 0.24 + rowAmp * 0.12) * st.ribbonOpacity * dim;
+        const rowAlpha = (0.06 + zNorm * 0.24 + rowAmp * 0.12) * st.ribbonOpacity * dim *
+          (1 - 0.67 * stillness) * (1 + 0.46 * swell) * waterEase((rz - 20) / 60) * waterEase((1040 - rz) / 68);
         if (rowAlpha < 0.014) continue;
 
-        ctx.beginPath();
-        let started = false;
+        let count = 0;
         for (let c = 0; c <= waveCols; c++) {
           const u = c / waveCols;
-          const rx = (u - 0.5) * 2300 - ((cam.x * 0.35 * depth) % 360);
-          // Smooth Gerstner-inspired swell + subtle ripple interference
+          const rx = (u - 0.5) * 2300 - waterDrift;
+          // Keep the fine capillary ripples quieter than the main swell.
           let dy =
             Math.sin(rx * 0.006 + t * 1.05 + r * 0.55) * (6 + rowAmp * 14 * st.ribbonAmplitude) +
             Math.cos(rx * 0.011 - t * 0.72 + rz * 0.008) * 4;
           for (const drop of waterDrops) {
-            const dist = Math.hypot(rx - drop.x, rz - drop.z);
+            const dx = rx - drop.x, dz = rz - drop.z;
             const front = (drop.age / drop.maxAge) * drop.maxRadius;
-            const diff = dist - front;
+            const distanceSq = dx * dx + dz * dz;
+            if (distanceSq > (front + 55) ** 2 || (front > 55 && distanceSq < (front - 55) ** 2)) continue;
+            const diff = Math.sqrt(distanceSq) - front;
             if (Math.abs(diff) < 55) {
               const env = (1 - drop.age / drop.maxAge) * Math.cos((diff / 55) * Math.PI * 0.5);
               dy -= Math.sin(diff * 0.16) * env * 11 * drop.strength;
             }
           }
-          const p = projectRelative3D(rx, planeY + dy, rz, basis, 280);
-          if (!p.visible) {
-            started = false;
-            continue;
+          dy *= detail * (1 - 0.34 * swell);
+          if (crest > 0) {
+            // The same front lifts the surface lines, followed by a trough.
+            const d = (Math.hypot(rx - originX, rz - originZ) - radius) / (45 * sc);
+            if (Math.abs(d) < 4) dy -= lift * (1 - 0.75 * d * d) * Math.exp(-0.58 * d * d);
           }
-          if (!started) {
-            ctx.moveTo(p.sx, p.sy);
-            started = true;
-          } else {
-            ctx.lineTo(p.sx, p.sy);
-          }
+          const p = projectWater(rx, rz, dy);
+          if (!p.visible) continue;
+          waterLine[count].x = p.sx;
+          waterLine[count++].y = p.sy;
         }
+        if (count < 3) continue;
+        extendProjectedStrip(waterLine, w, count);
+        ctx.beginPath();
+        ctx.moveTo(waterLine[0].x, waterLine[0].y);
+        for (let i = 1; i < count; i++) {
+          const a = waterLine[i - 1], b = waterLine[i];
+          ctx.quadraticCurveTo(a.x, a.y, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+        }
+        ctx.lineTo(waterLine[count - 1].x, waterLine[count - 1].y);
         const rgb = r % 3 === 0 ? pal.beatAccent : pal.ribbonSub;
         ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${rowAlpha.toFixed(3)})`;
         ctx.lineWidth = Math.max(0.55, (0.65 + zNorm * 0.85) * sc);
@@ -1597,18 +1943,18 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const ringSegs = 48;
       for (const drop of waterDrops) {
         const progress = drop.age / drop.maxAge;
-        const fade = Math.pow(1 - progress, 1.35) * drop.strength;
+        const fade = Math.pow(1 - progress, 1.35) * drop.strength * detail;
         if (fade < 0.02) continue;
 
-        const dx = drop.x - cam.x * 0.25 * depth;
-        const dz = drop.z - camForwardZ * 0.25;
+        const dx = drop.x - cam.x * 0.25 * depth * (1 - focus);
+        const dz = drop.z - camForwardZ * 0.25 * (1 - focus);
 
         // Impact splash glint during first 0.55s of droplet hit
         if (drop.age < 0.65) {
-          const hitP = projectRelative3D(dx, planeY - (0.65 - drop.age) * 14, dz, basis, 280);
+          const hitP = projectWater(dx, dz, -(0.65 - drop.age) * 14);
           if (hitP.visible) {
-            const sparkA = (1 - drop.age / 0.65) * 0.9 * st.ribbonOpacity * dim;
-            const sparkR = (16 + (1 - drop.age / 0.65) * 14) * hitP.scale * sc;
+            const sparkA = (1 - drop.age / 0.65) * 0.9 * st.ribbonOpacity * dim * detail;
+            const sparkR = (16 + (1 - drop.age / 0.65) * 14) * hitP.scale * sc * Math.max(1, drop.strength / 1.15);
             ctx.save();
             if (isDark) ctx.globalCompositeOperation = 'screen';
             ctx.globalAlpha = sparkA;
@@ -1617,12 +1963,12 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           }
         }
 
-        // 3 concentric trailing ripples per impact
-        for (let ringIdx = 0; ringIdx < 3; ringIdx++) {
+        // The two outer crests become visible as the climax grows.
+        for (let ringIdx = 0; ringIdx < (weight > 0.001 ? 5 : 3); ringIdx++) {
           const ringP = progress - ringIdx * 0.11;
           if (ringP <= 0.01 || ringP >= 1) continue;
           const rNow = Math.pow(ringP, 0.82) * drop.maxRadius;
-          const ringFade = Math.pow(1 - ringP, 1.3) * (1 - ringIdx * 0.26) * fade;
+          const ringFade = Math.pow(1 - ringP, 1.3) * (ringIdx < 3 ? 1 - ringIdx * 0.26 : (0.4 - (ringIdx - 3) * 0.13) * weight) * fade;
           const ringAlpha = Math.min(0.88, ringFade * (isDark ? 0.72 : 0.62) * st.ribbonOpacity * dim);
           if (ringAlpha < 0.015) continue;
 
@@ -1632,7 +1978,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
             const ang = (k / ringSegs) * Math.PI * 2;
             const wx = dx + Math.cos(ang) * rNow;
             const wz = dz + Math.sin(ang) * rNow;
-            const p = projectRelative3D(wx, planeY, wz, basis, 280);
+            const p = projectWater(wx, wz, 0);
             if (!p.visible) {
               started = false;
               continue;
@@ -1660,21 +2006,130 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         }
       }
 
+      // A narrow broken reflection gathers on the still surface, then fans
+      // out from the impact. Reuse the palette sprites instead of blurring.
+      const reflection = Math.max(pressure * 0.62, pulse, weight * 0.42, afterglow * 0.68);
+      if (reflection > 0.005) {
+        ctx.save();
+        if (isDark) ctx.globalCompositeOperation = 'screen';
+        const strength = st.ribbonOpacity * reflection;
+        const light = projectWater(originX, originZ, 0);
+        if (light.visible) {
+          const impact = releasePower * Math.pow(Math.max(0, 1 - releaseAge / 0.92), 2);
+          const width = (0.08 + 0.13 * tide + 0.28 * impact) * w;
+          ctx.globalAlpha = Math.min(1, strength * (0.6 + 0.32 * impact));
+          ctx.drawImage(sprites.climaxHalo, light.sx - width, light.sy - 0.055 * h, width * 2, 0.11 * h);
+          const glint = (26 + 72 * impact) * sc;
+          ctx.drawImage(sprites.starGlint, light.sx - glint, light.sy - glint * 0.6, glint * 2, glint * 1.2);
+        }
+        for (let i = 0; i < 24; i++) {
+          const v = i / 23;
+          const phase = i * 2.4 + t * (0.65 + 0.35 * v);
+          const rx = originX + Math.sin(phase) * w * (0.012 + tide * 0.065) * (0.3 + v);
+          const rz = originZ + (0.5 - v) * basis.focal * (0.38 + 0.55 * tide);
+          const p = projectWater(rx, rz, 0);
+          if (!p.visible || p.sy < h * 0.57) continue;
+          const flicker = 0.5 + 0.5 * Math.cos(phase * 1.68);
+          const wide = (7 + 40 * flicker) * sc * p.scale;
+          ctx.globalAlpha = strength * Math.sin(Math.PI * v) * (0.22 + 0.54 * flicker);
+          ctx.drawImage(sprites.climaxDot, p.sx - wide, p.sy - sc, wide * 2, 2.4 * sc);
+        }
+        ctx.restore();
+      }
+
+      // One continuous X/Z crest. Its slender highlight moves across the
+      // curved rim as the camera banks. The darker underside trails it.
+      if (crest > 0.002) {
+        ctx.save();
+        const strength = crest * st.ribbonOpacity;
+        const gleamAngle = basis.sinY * 1.7 - 0.22 + releaseAge * 0.4;
+        const lightX = Math.cos(gleamAngle), lightZ = Math.sin(gleamAngle);
+        // Fade the far arc near the lyric baseline on steeply banked shots.
+        if (!waterRimPaint || waterRimPaint.height !== h || waterRimPaint.palette !== pal) {
+          const paint = (rgb: number[]) => {
+            const grad = ctx.createLinearGradient(0, h * 0.52, 0, h * 0.64);
+            grad.addColorStop(0, `rgba(${rgb.join(',')},0)`);
+            grad.addColorStop(1, `rgb(${rgb.join(',')})`);
+            return grad;
+          };
+          waterRimPaint = {
+            height: h, palette: pal,
+            underside: paint(isDark ? [3, 15, 27] : [63, 101, 126]),
+            body: paint(pal.climaxAccent ?? pal.beatAccent),
+            edge: paint(isDark ? [239, 252, 255] : pal.ribbonMain),
+          };
+        }
+        const line = Math.max(0.75, (1.9 - sweep) * sc);
+        const margin = Math.max(w, h) * 0.3;
+        let joined = false;
+        const rim = new Path2D();
+        for (const point of waterCrest) {
+          const ripple = Math.sin(point.phase + t * 2.6) * Math.sin(point.phase * 2 - t) * 1.3 * sc;
+          const p = projectRelative3D(originX + point.x * radius, planeY - lift + ripple,
+            originZ + point.z * radius, basis, 280, waterPoint);
+          if (!p.visible || p.sx < -margin || p.sx > w + margin || p.sy < -margin || p.sy > h + margin) {
+            joined = false;
+            continue;
+          }
+          if (joined) rim.lineTo(p.sx, p.sy);
+          else rim.moveTo(p.sx, p.sy);
+          joined = true;
+          if (p.sx < -40 || p.sx > w + 40 || p.sy < h * 0.57 || p.sy > h + 40) continue;
+          const gleam = Math.pow(point.x * lightX + point.z * lightZ, 22);
+          if (gleam < 0.05) continue;
+          const span = sc * (12 + 28 * gleam);
+          ctx.globalAlpha = strength * gleam * Math.min(0.33, radius / 600);
+          ctx.drawImage(sprites.climaxHalo, p.sx - span, p.sy - span * 0.43, span * 2, span * 0.86);
+        }
+        ctx.lineJoin = 'round';
+        ctx.globalAlpha = strength * (isDark ? 0.36 : 0.19);
+        ctx.lineWidth = 5 * line;
+        ctx.strokeStyle = waterRimPaint.underside;
+        ctx.translate(0, 4.2 * line);
+        ctx.stroke(rim);
+        ctx.translate(0, -4.2 * line);
+        if (isDark) ctx.globalCompositeOperation = 'screen';
+        ctx.strokeStyle = waterRimPaint.body;
+        ctx.lineWidth = 14 * line;
+        ctx.globalAlpha = strength * 0.075;
+        ctx.stroke(rim);
+        ctx.lineWidth = 7 * line;
+        ctx.globalAlpha = strength * 0.13;
+        ctx.stroke(rim);
+        ctx.lineWidth = 3 * line;
+        ctx.globalAlpha = strength * 0.38;
+        ctx.stroke(rim);
+        ctx.lineWidth = line;
+        ctx.globalAlpha = strength * (isDark ? 0.98 : 0.8);
+        ctx.strokeStyle = waterRimPaint.edge;
+        ctx.stroke(rim);
+        ctx.restore();
+      }
+
       // 4. Shimmering Water Surface Caustic Glints (水面波光粼粼)
       for (const sp of waterSparkles) {
         const rz = wrapMod(sp.z - camForwardZ * 0.55 + 40, 1020) + 40;
         const rx = sp.x - ((cam.x * 0.35 * depth) % 360);
-        const waveY = planeY + Math.sin(rx * 0.008 + t * 1.4 + sp.phase) * 5;
-        const p = projectRelative3D(rx, waveY, rz, basis, 280);
+        // Catch light only where the advancing rim actually touches the water.
+        const catchLight = crest > 0.001
+          ? crest * crestAt(Math.hypot(rx - originX, rz - originZ), radius, w * 0.085) : 0;
+        const waveY = Math.sin(rx * 0.008 + t * 1.4 + sp.phase) * 5 - catchLight * 11 * sc;
+        const p = projectWater(rx, rz, waveY);
         if (!p.visible || p.sx < -30 || p.sx > w + 30 || p.sy < -30 || p.sy > h + 30) continue;
 
         const glintWave = Math.pow(0.5 + 0.5 * Math.sin(t * 2.8 + sp.phase * 2.1), 3);
         const zFade = Math.max(0.15, Math.min(1, 1 - rz / 1080));
-        const a = glintWave * zFade * (0.42 + beatPulse * 0.42 * react) * st.ribbonOpacity * dim;
+        const a = (glintWave * zFade * (0.42 + beatPulse * 0.42 * react) * dim * detail
+          + 0.84 * catchLight) * st.ribbonOpacity;
         if (a < 0.04) continue;
         const drawR = Math.max(3, sp.size * (2.4 + glintWave * 1.6) * p.scale * sc);
         ctx.globalAlpha = Math.min(0.92, a);
         ctx.drawImage(sprites.accentDot, p.sx - drawR, p.sy - drawR, drawR * 2, drawR * 2);
+        if (catchLight > 0.05) {
+          const width = drawR * (1.2 + 2.2 * catchLight);
+          ctx.globalAlpha *= catchLight;
+          ctx.drawImage(sprites.climaxDot, p.sx - width, p.sy - sc, width * 2, 2 * sc);
+        }
       }
       ctx.globalAlpha = 1;
     };
@@ -1710,20 +2165,51 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       corridorSmoothEnergy += (energy * react - corridorSmoothEnergy) * damp;
       corridorSmoothBeat += (beatPulse * react - corridorSmoothBeat) * beatDamp;
 
-      const PORTAL_COUNT = 15;
+      const PORTAL_COUNT = weight > 0.001 ? 22 : 15;
       const Z_NEAR = -160;
       const Z_SPAN = 1860;
-      const spacing = Z_SPAN / PORTAL_COUNT;
+      const spacing = Z_SPAN / 15;
+
+      // Stretch only in projection. Changing the wrapping period would
+      // reshuffle gates as the section weight rises or falls.
+      const reach = weight * (0.26 + 0.74 * waterEase(releaseAge / 1.08));
+      const projectedDepth = (z: number) => z + 0.62 * reach * (z - Z_NEAR) ** 2 / Z_SPAN;
+      const winding = reach * Math.min(1.1, depth * st.ribbonAmplitude) * (1.03 + 0.12 * Math.sin(t * 0.37));
+      const twistAt = (z: number) =>
+        Math.sin(z * 0.0018 - t * 0.19) * 0.16 * depth * st.ribbonAmplitude * (1 + weight * 0.25) +
+        (z / Z_SPAN) * 0.1 * Math.cos(t * 0.12) + ((z - Z_NEAR) / Z_SPAN - 0.37) * winding;
+
+      // The gates narrow before the section, then open in sequence towards
+      // the vanishing point. Rails, frames and fireflies share the aperture.
+      const gather = buildup * buildupPower;
+      const launch = releaseAge < 2.25 ? releasePower : 0;
+      const echo = reducedMotion.matches ? 0 : afterglow;
+      const breathing = reducedMotion.matches ? 0 : 0.16 * Math.max(0, weight - echo);
+      const apertureAt = (z: number) => {
+        if (!gather && !launch && !echo && !breathing) return 0;
+        const distance = (z - Z_NEAR) / Z_SPAN;
+        let aperture = -gather * (0.68 + distance * 0.32);
+        if (launch) {
+          const u = waterEase((releaseAge - distance * 1.35) / 0.9);
+          aperture += launch * 4 * u * (1 - u);
+        }
+        // The slow wave reverses direction as the music settles.
+        if (breathing) aperture += breathing * Math.sin(distance * Math.PI * 2 - t * 1.05);
+        if (echo) aperture += echo * 0.24 * Math.sin(distance * Math.PI * 2 + t * 1.35);
+        return aperture;
+      };
 
       // Properly integrate travel distance (NEVER multiply total time t by instantaneous energy!)
-      corridorTravelZ += dt * (56 + corridorSmoothEnergy * 48) * st.ribbonSpeed;
+      corridorTravelZ += dt * (56 + corridorSmoothEnergy * 48) * st.ribbonSpeed * (1 + 0.32 * weight);
       const travelZ = corridorTravelZ - cam.z * 0.62;
 
-      // Gentle, unhurried travelling light wave (at most 1 wave every 1.15s, soft wide bell)
-      if (beatPulse > 0.56 && t - lastCorridorBeatT > 1.15) {
+      // Keep the travelling light soft even when strong beats arrive closer together.
+      if (entry || (bassStrike && t - lastCorridorBeatT > 0.28) ||
+          (beatPulse > 0.56 && t - lastCorridorBeatT > 1.15 - 0.73 * weight)) {
         lastCorridorBeatT = t;
-        corridorWaves.push({ z: Z_NEAR + 220, strength: Math.min(0.62, 0.36 + corridorSmoothBeat * 0.35) });
-        if (corridorWaves.length > 2) corridorWaves.shift();
+        corridorWaves.push({ z: Z_NEAR + 220, strength: Math.min(0.62 + weight * 0.14,
+          0.36 + corridorSmoothBeat * 0.35 + (entry ? onset * 0.18 : bassHit * 0.14)) });
+        while (corridorWaves.length > 2 + Math.round(3 * weight)) corridorWaves.shift();
       }
       for (let i = corridorWaves.length - 1; i >= 0; i--) {
         corridorWaves[i].z += dt * (440 + corridorSmoothEnergy * 160);
@@ -1748,13 +2234,18 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       const portals: Array<{
         z: number;
         twist: number;
-        scalePulse: number;
+        scaleX: number;
+        scaleY: number;
+        opening: number;
         waveGlow: number;
+        gain: number;
+        mainRail: boolean;
         corners: Array<{ sx: number; sy: number; visible: boolean }>;
       }> = [];
 
       for (let i = 0; i < PORTAL_COUNT; i++) {
-        const z = wrapMod(i * spacing - travelZ, Z_SPAN) + Z_NEAR;
+        const slot = i < 15 ? i : (i - 15) * 2 + 0.5;
+        const z = wrapMod(slot * spacing - travelZ, Z_SPAN) + Z_NEAR;
 
         let waveGlow = 0;
         for (const cw of corridorWaves) {
@@ -1766,36 +2257,40 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           }
         }
 
-        // Slow, architectural corkscrew drift receding softly into Z infinity
-        const twist =
-          Math.sin(z * 0.0018 - t * 0.19) * 0.16 * depth * st.ribbonAmplitude +
-          (z / Z_SPAN) * 0.1 * Math.cos(t * 0.12);
-        const scalePulse = 1 + waveGlow * 0.022 + corridorSmoothEnergy * 0.018;
+        const aperture = apertureAt(z);
+        const opening = Math.max(0, aperture);
+        waveGlow = Math.max(waveGlow, opening);
+        const twist = twistAt(z);
+        const gateZ = projectedDepth(z);
+        const scalePulse = 1 + (waveGlow * 0.022 + corridorSmoothEnergy * 0.018 + bassHit * 0.012) * (1 + weight * 0.36);
+        const scaleX = scalePulse * (1 + aperture * 0.36);
+        const scaleY = scalePulse * (1 - aperture * 0.12);
 
         const cornerAngles = [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
         const corners = cornerAngles.map((a) => {
           const ca = Math.cos(a), sa = Math.sin(a);
-          const lx = Math.sign(ca) * Math.pow(Math.abs(ca), 0.46) * (halfW - cornerR * 0.12) * scalePulse;
-          const ly = Math.sign(sa) * Math.pow(Math.abs(sa), 0.46) * (halfH - cornerR * 0.12) * scalePulse;
+          const lx = Math.sign(ca) * Math.pow(Math.abs(ca), 0.46) * (halfW - cornerR * 0.12) * scaleX;
+          const ly = Math.sign(sa) * Math.pow(Math.abs(sa), 0.46) * (halfH - cornerR * 0.12) * scaleY;
           const ct = Math.cos(twist), stw = Math.sin(twist);
           const rx = lx * ct - ly * stw - cam.x * 0.1 * depth;
           const ry = lx * stw + ly * ct - cam.y * 0.1 * depth;
-          return projectRelative3D(rx, ry, z, basis, 280);
+          return projectRelative3D(rx, ry, gateZ, basis, 280);
         });
 
-        portals.push({ z, twist, scalePulse, waveGlow, corners });
+        portals.push({ z, twist, scaleX, scaleY, opening, waveGlow, corners, gain: i < 15 ? 1 : weight, mainRail: i < 15 });
       }
       portals.sort((a, b) => b.z - a.z);
 
       // 1. 4 Delicate Architectural Perspective Guide Rails into the vanishing point
       ctx.lineCap = 'round';
+      const rails = portals.length > 15 ? portals.filter(portal => portal.mainRail) : portals;
       for (let cIdx = 0; cIdx < 4; cIdx++) {
-        for (let p = 0; p < portals.length - 1; p++) {
-          const a = portals[p].corners[cIdx];
-          const b = portals[p + 1].corners[cIdx];
+        for (let p = 0; p < rails.length - 1; p++) {
+          const a = rails[p].corners[cIdx];
+          const b = rails[p + 1].corners[cIdx];
           if (!a.visible || !b.visible) continue;
-          const zNorm = Math.max(0.05, Math.min(1, 1 - (portals[p].z - Z_NEAR) / Z_SPAN));
-          const railA = (0.03 + zNorm * 0.1 + portals[p].waveGlow * 0.06) * st.ribbonOpacity * dim;
+          const zNorm = Math.max(0.05, Math.min(1, 1 - (rails[p].z - Z_NEAR) / Z_SPAN));
+          const railA = (0.03 + zNorm * 0.1 + rails[p].waveGlow * 0.06) * st.ribbonOpacity * dim;
           if (railA < 0.01) continue;
           ctx.beginPath();
           ctx.moveTo(a.sx, a.sy);
@@ -1816,7 +2311,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         const baseA =
           (0.11 + depthNorm * 0.34 + po.waveGlow * 0.22 + corridorSmoothEnergy * 0.06) *
           nearFade *
-          farFade *
+          farFade * po.gain *
           st.ribbonOpacity *
           dim;
         if (baseA < 0.012) continue;
@@ -1828,12 +2323,13 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
 
         const projPts: Array<{ sx: number; sy: number; scale: number; visible: boolean }> = [];
         let anyVisible = false;
+        const gateZ = projectedDepth(po.z);
         for (let k = 0; k < PORTAL_PTS; k++) {
-          const lx = portalTemplate[k][0] * po.scalePulse;
-          const ly = portalTemplate[k][1] * po.scalePulse;
+          const lx = portalTemplate[k][0] * po.scaleX;
+          const ly = portalTemplate[k][1] * po.scaleY;
           const rx = lx * ct - ly * stw + cxOff;
           const ry = lx * stw + ly * ct + cyOff;
-          const pr = projectRelative3D(rx, ry, po.z, basis, 280);
+          const pr = projectRelative3D(rx, ry, gateZ, basis, 280);
           if (pr.visible) anyVisible = true;
           projPts.push(pr);
         }
@@ -1873,12 +2369,22 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
         ctx.strokeStyle = `rgba(${rimCol[0]}, ${rimCol[1]}, ${rimCol[2]}, ${Math.min(0.64, baseA).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.6, (0.88 + depthNorm * 0.8 + po.waveGlow * 0.45) * avgScale * sc);
         ctx.stroke();
+
+        if (po.mainRail && po.opening > 0.01) {
+          const radius = Math.min(26, 17 * avgScale * sc);
+          ctx.globalAlpha = Math.min(0.72, po.opening * baseA * 1.6);
+          for (const corner of po.corners) {
+            if (corner.visible) ctx.drawImage(sprites.climaxDot, corner.sx - radius, corner.sy - radius, radius * 2, radius * 2);
+          }
+          ctx.globalAlpha = 1;
+        }
       }
 
       // 3. Calm Drifting Corridor Fireflies gliding smoothly along the side walls
-      for (const sp of corridorSparks) {
+      for (let i = 0; i < (weight > 0.001 ? corridorSparks.length : 18); i++) {
+        const sp = corridorSparks[i];
         sp.z = wrapMod(sp.z - dt * (sp.speed + corridorSmoothEnergy * 75) * st.ribbonSpeed - Z_NEAR, Z_SPAN) + Z_NEAR;
-        const twist = Math.sin(sp.z * 0.0018 - t * 0.19) * 0.16 * depth * st.ribbonAmplitude;
+        const twist = twistAt(sp.z);
         let lx = 0, ly = 0;
         if (sp.wall === 0) {
           lx = -halfW * 0.96;
@@ -1893,16 +2399,20 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
           lx = sp.pos * halfW * 0.85;
           ly = halfH * 0.96;
         }
+        const aperture = apertureAt(sp.z);
+        lx *= 1 + aperture * 0.36;
+        ly *= 1 - aperture * 0.12;
         const ct = Math.cos(twist), stw = Math.sin(twist);
         const rx = lx * ct - ly * stw - cam.x * 0.1 * depth;
         const ry = lx * stw + ly * ct - cam.y * 0.1 * depth;
 
-        const pHead = projectRelative3D(rx, ry, sp.z, basis, 280);
-        const pTail = projectRelative3D(rx, ry, sp.z + 52 + corridorSmoothEnergy * 24, basis, 280);
+        const pHead = projectRelative3D(rx, ry, projectedDepth(sp.z), basis, 280);
+        const pTail = projectRelative3D(rx, ry,
+          projectedDepth(sp.z + (52 + corridorSmoothEnergy * 24) * (1 + 0.6 * weight + 0.18 * bassHit)), basis, 280);
         if (!pHead.visible || !pTail.visible) continue;
         const nearFade = Math.max(0, Math.min(1, (sp.z - Z_NEAR) / 220));
         const farFade = Math.max(0, Math.min(1, (Z_NEAR + Z_SPAN - sp.z) / 420));
-        const a = (0.22 + corridorSmoothBeat * 0.14) * nearFade * farFade * st.ribbonOpacity * dim;
+        const a = (0.22 + corridorSmoothBeat * 0.14) * nearFade * farFade * st.ribbonOpacity * dim * (i < 18 ? 1 : weight);
         if (a < 0.02) continue;
 
         ctx.beginPath();
@@ -1942,10 +2452,32 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       cardDimFactor += (targetDim - cardDimFactor) * 0.065;
 
       const effect = st.showRibbons ? st.spatialEffect : 'none';
+      const changedEffect = lastEffect !== effect;
+      lastEffect = effect;
+      if (changedEffect || (st.climaxMode === 'off' && (weight > 0 || onset > 0))) resetAccentPulse();
 
       if (effect !== 'none' && cardDimFactor > 0.015) {
         const audio = audioEngine.sample();
         const { energy, frequency, beatPulse, isPlaying } = audio;
+        bassHit = isPlaying && !reducedMotion.matches && !changedEffect
+          ? Math.min(1, audio.bassPulse * st.ribbonAudioReact * 1.4) * cardDimFactor : 0;
+        bassStrike = bassHit > 0.04 && audio.bassSerial !== lastBassSerial;
+        lastBassSerial = audio.bassSerial;
+        const stageMotion = !reducedMotion.matches && st.climaxMode !== 'off';
+        stillness = waterStillness(audio, st, reducedMotion.matches, cardDimFactor);
+        buildup = stageMotion ? audio.buildup : 0;
+        buildupPower = stageMotion ? audio.buildupPower * cardDimFactor : 0;
+        releaseAge = stageMotion ? audio.releaseAge : Infinity;
+        releasePower = stageMotion ? audio.releasePower * cardDimFactor : 0;
+        afterglow = stageMotion ? audio.afterglow * cardDimFactor : 0;
+        frameDt = dt;
+        weight = stageMotion ? audio.climaxWeight * cardDimFactor : 0;
+        tint = weight * (paletteRef.current.isDark ? 1 : 0.35);
+        onset = stageMotion ? audio.climaxOnset * cardDimFactor * (st.climaxMode === 'subtle' ? 0.45 : 1) : 0;
+        entry = stageMotion && !changedEffect && audio.climaxOnset > previousOnset + 0.08;
+        previousOnset = audio.climaxOnset;
+        onsetAge = entry ? 0 : onsetAge + dt;
+        accent = tint > 0 ? mixRgb(paletteRef.current.beatAccent, paletteRef.current.climaxAccent ?? paletteRef.current.beatAccent, tint) : paletteRef.current.beatAccent;
         const speedMul =
           (isPlaying ? 1.0 : 0.28) * st.ribbonSpeed * (1 + energy * st.ribbonAudioReact * 0.38);
         timeAcc += dt * speedMul;
@@ -1961,7 +2493,7 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
             drawStarlightEffect(w, h, dt, timeAcc, energy, beatPulse, cardDimFactor, basis, sprites);
             break;
           case 'acoustic_rings':
-            drawAcousticRingsEffect(w, h, timeAcc, frequency, beatPulse, cardDimFactor, basis, sprites);
+            drawAcousticRingsEffect(w, h, timeAcc, audio, cardDimFactor, basis, sprites);
             break;
           case 'aurora_wave':
             drawAuroraWaveEffect(h, timeAcc, frequency, energy, beatPulse, cardDimFactor, basis);
@@ -1980,6 +2512,19 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
             drawSilkInkEffect(w, h, timeAcc, energy, beatPulse, cardDimFactor, basis);
             break;
         }
+        const protection = Math.max(weight, buildup * buildupPower, onset, effect === 'acoustic_rings' ? 0.58 : 0);
+        if (protection > 0.01 && effect !== 'optical_grating' && effect !== 'water_ripples' &&
+            lyricsRef.current?.length && islandRef.current === 'hidden') {
+          const plane = st.lyricStageLayout === 'spatial_plane';
+          const rx = w * (plane ? 0.27 : 0.38);
+          const ry = plane ? h * 0.33 : Math.max(h * 0.15, st.fontSize * 2.2 * scaleRef.current);
+          ctx.save();
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.globalAlpha = Math.min(1, protection * 1.6);
+          ctx.drawImage(lyricMask, w * (plane ? 0.66 : 0.5) - rx,
+            h * 0.5 - (plane ? 0 : 14 * scaleRef.current) - ry, 2 * rx, 2 * ry);
+          ctx.restore();
+        }
       }
     };
 
@@ -1989,6 +2534,9 @@ export const SilkRibbonsCanvas: React.FC<SilkRibbonsCanvasProps> = ({
       ro.disconnect();
       audioEngine.removeEventListener('play', resetGratingVoice);
       audioEngine.removeEventListener('seeking', resetGratingVoice);
+      audioEngine.removeEventListener('sourcechange', resetAccentPulse);
+      audioEngine.removeEventListener('seeking', resetAccentPulse);
+      audioEngine.removeEventListener('crossfadechange', resetAccentPulse);
       audioEngine.removeEventListener('sourcechange', resetGratingVoice);
     };
   }, [cameraRef, frameDue, lyricsRef]);

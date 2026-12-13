@@ -49,7 +49,7 @@ fn is_qq_host(low: &str) -> bool {
         || low.ends_with(".qlogo.cn")
 }
 
-fn is_allowed_host(url_str: &str) -> bool {
+pub(crate) fn is_allowed_host(url_str: &str) -> bool {
     let Ok(u) = Url::parse(url_str) else {
         return false;
     };
@@ -164,7 +164,7 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         client.get(&target)
     };
 
-    let mut upstream = match req_builder.headers(headers).send().await {
+    let upstream = match req_builder.headers(headers).send().await {
         Ok(r) => r,
         Err(e) => {
             write_error(&mut stream, "502 Bad Gateway", &format!("Upstream error: {e}")).await;
@@ -223,12 +223,108 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         return;
     }
 
-    while let Ok(Some(chunk)) = upstream.chunk().await {
-        if stream.write_all(&chunk).await.is_err() {
-            break;
+    let tap = crate::track_analysis::tap(
+        &target,
+        status_code,
+        content_length,
+        content_range,
+        content_type,
+        upstream.headers().get("etag").and_then(|value| value.to_str().ok()),
+    );
+    forward_body(stream, upstream, tap).await;
+}
+
+const MIB: u64 = 1024 * 1024;
+const MAX_READ_AHEAD: u64 = 64 * MIB;
+const TOTAL_READ_AHEAD: u64 = 96 * MIB;
+const FORWARD_BLOCK: usize = 64 * 1024;
+static RESERVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct Reservation(u64);
+impl Reservation {
+    fn claim(bytes: u64) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        if bytes > MAX_READ_AHEAD { return None; }
+        RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            (used + bytes <= TOTAL_READ_AHEAD).then_some(used + bytes)
+        }).ok()?;
+        Some(Self(bytes))
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) { RESERVED.fetch_sub(self.0, std::sync::atomic::Ordering::AcqRel); }
+}
+
+pub(crate) async fn forward_body(
+    mut stream: TcpStream, mut upstream: reqwest::Response, mut tap: Option<crate::track_analysis::Tap>,
+) {
+    if let Some(capture) = tap.as_mut() {
+        if let Some(budget) = capture.completing_response_size().and_then(Reservation::claim) {
+            if capture.claim_read_ahead() {
+                forward_complete(stream, upstream, tap.take().unwrap(), budget).await;
+                return;
+            }
         }
     }
+    while let Ok(Some(chunk)) = upstream.chunk().await {
+        if let Some(capture) = tap.as_mut() { capture.push(&chunk); }
+        if stream.write_all(&chunk).await.is_err() { break; }
+    }
     let _ = stream.shutdown().await;
+}
+
+// Mirror an already-open response that can complete the object while the media element buffers or pauses.
+// Reservations bound retained data across all players. The socket writer owns the reservation
+// until the last queued byte has been consumed or discarded.
+async fn forward_complete(
+    mut stream: TcpStream, mut upstream: reqwest::Response,
+    mut tap: crate::track_analysis::Tap, reservation: Reservation,
+) {
+    use bytes::{Bytes, BytesMut};
+    use tokio::sync::{mpsc, oneshot};
+    use std::time::{Duration, Instant};
+
+    let size = reservation.0;
+    let (tx, mut rx) = mpsc::channel::<(Bytes, Option<oneshot::Sender<()>>)>(
+        size as usize / FORWARD_BLOCK + 4);
+    let writer = tokio::spawn(async move {
+        let _reservation = reservation;
+        while let Some((bytes, ack)) = rx.recv().await {
+            if stream.write_all(&bytes).await.is_err() { break; }
+            if let Some(ack) = ack { let _ = ack.send(()); }
+        }
+        let _ = stream.shutdown().await;
+    });
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut transferred = 0;
+    let mut held = BytesMut::new();
+    loop {
+        let may_prefetch = tap.allow_read_ahead() && Instant::now() < deadline;
+        if !may_prefetch && tx.is_closed() { break; }
+        let Ok(Some(chunk)) = upstream.chunk().await else { break };
+        transferred += chunk.len() as u64;
+        if transferred > size { break; }
+        tap.push(&chunk);
+        let may_prefetch = may_prefetch && tap.allow_read_ahead() && Instant::now() < deadline;
+        if !tx.is_closed() {
+            held.extend_from_slice(&chunk);
+            // Send initial playback bytes immediately. Coalesce only while a queued write is waiting.
+            if held.len() >= FORWARD_BLOCK || tx.capacity() == tx.max_capacity() ||
+                transferred == size || !may_prefetch {
+                let (ack, wait) = if may_prefetch { (None, None) } else {
+                    let (ack, wait) = oneshot::channel();
+                    (Some(ack), Some(wait))
+                };
+                let _ = tx.send((held.split().freeze(), ack)).await;
+                if let Some(wait) = wait { let _ = wait.await; }
+            }
+        }
+        if transferred == size { break; }
+    }
+    if !held.is_empty() { let _ = tx.send((held.freeze(), None)).await; }
+    drop(tx);
+    drop(tap);
+    let _ = writer.await;
 }
 
 /// Starts a lightweight localhost HTTP streaming proxy on an ephemeral port so
@@ -253,9 +349,7 @@ pub fn start_media_proxy() {
         let Ok(listener) = TcpListener::from_std(std_listener) else {
             return;
         };
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
+        let Ok(client) = media_client().build()
         else {
             return;
         };
@@ -268,5 +362,47 @@ pub fn start_media_proxy() {
                 });
             }
         }
+    });
+}
+
+fn media_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(30))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "waits for the real 30s read timeout"]
+fn slow_stream_survives_but_idle_connection_times_out() {
+    use std::time::Duration;
+    async fn receive(stall: bool) {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/sample", origin.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            stream.read(&mut [0; 2048]).await.unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 33792\r\n\r\n").await.unwrap();
+            for _ in 0..33 {
+                if stream.write_all(&[42; 1024]).await.is_err() { break; }
+                tokio::time::sleep(Duration::from_secs(if stall { 35 } else { 1 })).await;
+            }
+        });
+        let mut res = media_client().no_proxy().build().unwrap().get(url).send().await.unwrap();
+        let mut received = 0;
+        loop {
+            match res.chunk().await {
+                Ok(Some(chunk)) => received += chunk.len(),
+                Ok(None) => { assert!(!stall); break; }
+                Err(err) => { assert!(stall && err.is_timeout()); break; }
+            }
+        }
+        server.abort();
+        assert_eq!(received, if stall { 1024 } else { 33792 });
+    }
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let idle = tokio::spawn(receive(true));
+        receive(false).await;
+        idle.await.unwrap();
     });
 }

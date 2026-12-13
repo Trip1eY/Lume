@@ -88,6 +88,7 @@ export interface KugouPlaylist {
 
 export interface KugouTrackItem {
   hash: string;
+  audioId?: number;
   hqHash?: string | null;
   sqHash?: string | null;
   resHash?: string | null;
@@ -129,6 +130,7 @@ export interface QqMusicPlaylist {
 
 export interface QqMusicTrackItem {
   id: number;
+  previewMs?: [number, number] | null;
   mid: string;
   mediaMid: string;
   vs0?: string | null;
@@ -150,9 +152,11 @@ export interface Track {
   artist: string;
   album: string;
   duration: number;
+  catalogDuration?: number;
   audioSrc: string;
   path?: string;
   coverUrl?: string;
+  embeddedCover?: boolean;
   lyricsRaw?: string;
   translatedLyricsRaw?: string;
   lyricsPath?: string;
@@ -160,6 +164,7 @@ export interface Track {
   neteaseId?: string;
   neteaseFee?: number;
   kugouHash?: string;
+  kugouAudioId?: number;
   kugouHqHash?: string;
   kugouSqHash?: string;
   kugouResHash?: string;
@@ -167,6 +172,7 @@ export interface Track {
   kugouAlbumAudioId?: number;
   kugouPrivilege?: number;
   qqMid?: string;
+  qqPreviewMs?: [number, number];
   qqMediaMid?: string;
   qqSongId?: number;
   qqVs0?: string;
@@ -209,6 +215,28 @@ export type PlayMode = 'list_loop' | 'single_loop' | 'shuffle';
 
 export type EchoMode = 'smart' | 'explicit' | 'always' | 'off';
 
+export type ClimaxMode = 'off' | 'subtle' | 'cinematic';
+export type TrackAnalysisStatus = 'idle' | 'waiting' | 'analyzing' | 'unavailable' | 'empty' | 'ready' | 'off';
+export interface ClimaxMood {
+  label: 'passionate' | 'melancholic' | 'ethereal' | 'energetic' | 'calm';
+  warmth: number;
+  intensity: number;
+}
+
+export type ClimaxSection = { startTime: number; endTime: number } & (
+  | { origin?: undefined; confidence: number; peakEnergy: number }
+  | { origin: 'netease' | 'kugou' | 'qq' | 'lyrics'; confidence?: never; peakEnergy?: never }
+);
+
+export interface TrackIntelligence {
+  source: 'rule' | 'local_ai' | 'platform';
+  mood: ClimaxMood;
+  bpm?: number;
+  downbeats?: number[];
+  climaxes: ClimaxSection[];
+  vocalTimeline?: Array<[number, number]>;
+}
+
 export type LyricRevealMode = 'char' | 'karaoke' | 'line';
 
 export type LyricStageLayout = 'cinema' | 'spatial_plane';
@@ -234,6 +262,10 @@ export type SpatialEffectType =
   | 'none';
 
 export interface TweakSettings {
+  climaxMode: ClimaxMode;
+  lastClimaxMode?: Exclude<ClimaxMode, 'off'>;
+  climaxCameraMotion: boolean;
+  showClimaxMarkers: boolean;
   // Cover & Dynamic Island
   coverMode: CoverDisplayMode;
   endingLeadSeconds: number;
@@ -301,6 +333,9 @@ export interface TweakSettings {
 }
 
 export interface PaletteColors {
+  climaxAccent?: [number, number, number];
+  /** Background only, from ice blue (-1) to amber (+1). */
+  climaxTemperature?: number;
   bgBase: string;
   mistPrimary: [number, number, number];
   mistSecondary: [number, number, number];

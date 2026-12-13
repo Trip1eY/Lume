@@ -1,15 +1,30 @@
 import { CrossfadePlayer } from './crossfadePlayer';
+import { BassTransient, lowBandLevel } from './bassTransient';
+import { ClimaxEnvelope, neutralMood } from './trackIntelligence';
+import type { ClimaxMood } from '../types';
 
 export interface AudioAnalysisFrame {
   timeDomain: Float32Array;
   frequency: Uint8Array;
   energy: number;
   bass: number;
+  bassPulse: number;
+  bassSerial: number;
   mid: number;
   vocalLevel: number;
   beatPulse: number;
   beatPhase: number;
   isPlaying: boolean;
+  climaxWeight: number;
+  climaxOnset: number;
+  buildup: number;
+  buildupPower: number;
+  buildupRemaining: number;
+  releaseAge: number;
+  releasePower: number;
+  afterglow: number;
+  climaxConfidence: number;
+  moodProfile: ClimaxMood;
 }
 
 function bandPower(spectrum: Uint8Array, binHz: number, lowHz: number, highHz: number): number {
@@ -37,6 +52,8 @@ function estimateVocalLevel(spectrum: Uint8Array, binHz: number, rms: number): n
 class LumeAudioEngine extends CrossfadePlayer {
   private timeDomain = new Float32Array(1024);
   private frequency = new Uint8Array(512);
+  private bassBins = new Float32Array(8);
+  private transient = new BassTransient();
 
   private smoothedEnergy = 0;
   private smoothedBass = 0;
@@ -50,62 +67,28 @@ class LumeAudioEngine extends CrossfadePlayer {
   private lastBeatMs = 0;
   private lastSampleFrameMs = -1;
 
-  // External companion mode (SMTC sync with NetEase Cloud Music / QQ Music desktop clients)
-  private companionActive = false;
-  private companionPlaying = false;
+  readonly climax = new ClimaxEnvelope();
 
   constructor() {
     super();
+    // All nine backdrops share the same playback clock, including Pure Zen.
+    this.climax.setStaged(true);
+    for (const event of ['sourcechange', 'seeking', 'seeked', 'pause', 'play', 'crossfadechange']) {
+      this.addEventListener(event, () => this.transient.reset());
+    }
     this.addEventListener('sourcechange', () => {
+      this.climax.setResult(null);
+      this.climax.reset(this.mixing);
       this.vocalLevel = 0;
       this.rollingKick = 0.08;
       this.prevKick = 0;
       this.beatPulse = 0;
     });
-    this.addEventListener('seeking', () => { this.vocalLevel = 0; });
+    this.addEventListener('seeking', () => { this.vocalLevel = 0; this.climax.reset(); });
+    this.addEventListener('seeked', () => this.climax.reset());
+    this.addEventListener('crossfadechange', () => this.climax.reset(true));
   }
 
-  setCompanionState(active: boolean, isPlaying: boolean): void {
-    if (active !== this.companionActive) this.vocalLevel = 0;
-    this.companionActive = active;
-    this.companionPlaying = isPlaying;
-    if (active) {
-      this.pause();
-    }
-  }
-
-  private synthesizeCompanionFrame(nowMs: number): void {
-    const t = nowMs / 1000;
-    // Organic musical tempo (~108 BPM half-time sway) so companion visualizer breathes gracefully
-    const beatCycle = (t * 1.8) % 1;
-    const kickEnv = Math.exp(-beatCycle * 5.8);
-    const subPulse = 0.25 + 0.52 * kickEnv + 0.14 * Math.sin(t * 2.7);
-    const midSwirl = 0.28 + 0.26 * Math.sin(t * 3.6 + 0.9) + 0.18 * Math.cos(t * 5.2);
-
-    this.smoothedEnergy += (Math.min(0.82, subPulse * 0.65 + midSwirl * 0.35) - this.smoothedEnergy) * 0.16;
-    this.smoothedBass += (Math.min(0.9, subPulse) - this.smoothedBass) * 0.2;
-    this.smoothedMid += (Math.min(0.85, midSwirl) - this.smoothedMid) * 0.18;
-    this.beatPulse = Math.max(this.beatPulse * 0.9, kickEnv * 0.86);
-    this.beatPhase += 0.025 + kickEnv * 0.035;
-
-    for (let i = 0; i < this.timeDomain.length; i++) {
-      const u = i / this.timeDomain.length;
-      const burst =
-        Math.sin(u * 42 + t * 14) * kickEnv * 0.28 +
-        Math.sin(u * 96 - t * 23) * midSwirl * 0.14 +
-        Math.sin(u * 168 + t * 31) * 0.06 * Math.sin(t * 7 + u * 18);
-      this.timeDomain[i] = burst;
-    }
-
-    for (let i = 0; i < this.frequency.length; i++) {
-      const u = i / this.frequency.length;
-      const spec =
-        Math.exp(-u * 6.0) * subPulse * 195 +
-        Math.exp(-Math.pow((u - 0.22) / 0.14, 2)) * midSwirl * 145 +
-        Math.sin(i * 0.4 + t * 8) * 16;
-      this.frequency[i] = Math.max(0, Math.min(255, Math.floor(spec)));
-    }
-  }
 
   private analysisFrame(isPlaying: boolean): AudioAnalysisFrame {
     return {
@@ -113,40 +96,38 @@ class LumeAudioEngine extends CrossfadePlayer {
       frequency: this.frequency,
       energy: this.smoothedEnergy,
       bass: this.smoothedBass,
+      bassPulse: this.transient.pulse,
+      bassSerial: this.transient.serial,
       mid: this.smoothedMid,
-      vocalLevel: isPlaying && !this.companionActive && !this.element.seeking ? this.vocalLevel : 0,
+      vocalLevel: isPlaying && !this.element.seeking ? this.vocalLevel : 0,
       beatPulse: this.beatPulse,
       beatPhase: this.beatPhase,
+      climaxWeight: this.climax.weight,
+      climaxOnset: this.climax.onset,
+      buildup: this.climax.buildup,
+      buildupPower: this.climax.buildupPower,
+      buildupRemaining: this.climax.buildupRemaining,
+      releaseAge: this.climax.releaseAge,
+      releasePower: this.climax.releasePower,
+      afterglow: this.climax.afterglow,
+      climaxConfidence: this.climax.confidence,
+      moodProfile: this.climax.info?.mood ?? neutralMood,
       isPlaying,
     };
   }
 
   sample(): AudioAnalysisFrame {
     const now = performance.now();
-    const isPlaying = this.companionActive
-      ? this.companionPlaying
-      : !this.element.paused && !this.element.ended;
+    const media = this.element;
+    const isPlaying = !media.paused && !media.ended;
 
     if (now - this.lastSampleFrameMs < 12) {
       return this.analysisFrame(isPlaying);
     }
+    const dt = this.lastSampleFrameMs < 0 ? 0 : Math.max(0, (now - this.lastSampleFrameMs) / 1000);
     this.lastSampleFrameMs = now;
+    this.climax.step(media.currentTime, dt, !isPlaying || media.seeking || this.mixing, media.playbackRate);
 
-    if (this.companionActive) {
-      if (this.companionPlaying) {
-        this.synthesizeCompanionFrame(now);
-      } else {
-        this.smoothedEnergy *= 0.88;
-        this.smoothedBass *= 0.88;
-        this.smoothedMid *= 0.88;
-        this.beatPulse *= 0.88;
-        for (let i = 0; i < this.timeDomain.length; i++) this.timeDomain[i] *= 0.82;
-        for (let i = 0; i < this.frequency.length; i++) {
-          this.frequency[i] = Math.floor(this.frequency[i] * 0.82);
-        }
-      }
-      return this.analysisFrame(isPlaying);
-    }
 
     if (this.analyser && isPlaying) {
       this.analyser.getFloatTimeDomainData(this.timeDomain);
@@ -159,7 +140,14 @@ class LumeAudioEngine extends CrossfadePlayer {
       }
       const rms = Math.sqrt(sumSq / this.timeDomain.length);
       const targetEnergy = Math.min(1, rms * 3.6);
-      this.vocalLevel = estimateVocalLevel(this.frequency, this.analyser.context.sampleRate / this.analyser.fftSize, rms);
+      const binHz = this.analyser.context.sampleRate / this.analyser.fftSize;
+      this.vocalLevel = estimateVocalLevel(this.frequency, binHz, rms);
+      if (!media.seeking && !this.mixing) {
+        this.analyser.getFloatFrequencyData(this.bassBins);
+        this.transient.update(lowBandLevel(this.bassBins, binHz), rms, dt);
+      } else {
+        this.transient.reset();
+      }
 
       let bassSum = 0;
       const bassEnd = Math.min(8, this.frequency.length);
@@ -198,6 +186,7 @@ class LumeAudioEngine extends CrossfadePlayer {
         this.beatPhase += 0.012 + this.smoothedEnergy * 0.028;
       }
     } else {
+      this.transient.reset();
       this.vocalLevel = 0;
       this.smoothedEnergy *= 0.88;
       this.smoothedBass *= 0.88;

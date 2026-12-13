@@ -5,6 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import { qqPreviewMs } from './platformMarkerDevPlugin';
 
 const UA_ANDROID = 'QQMusic 20090008(android 13)';
 const UA_WEB =
@@ -608,6 +609,7 @@ function parseSongItem(raw: any, reason?: string): any | null {
       : undefined;
   return {
     id: Number(obj?.id || obj?.songid || 0),
+    previewMs: qqPreviewMs(obj),
     mid,
     mediaMid,
     vs0,

@@ -1,6 +1,11 @@
 mod kugou;
 mod kugou_crypto;
 mod media_proxy;
+mod lyric_ai;
+#[cfg(debug_assertions)]
+pub use lyric_ai::lyric_ai_dev;
+mod platform_marker;
+mod track_analysis;
 mod netease;
 mod netease_crypto;
 mod qqmusic;
@@ -38,7 +43,8 @@ pub struct TrackMetadata {
     pub artist: String,
     pub album: String,
     pub duration: f64,
-    pub cover_data_url: Option<String>,
+    pub cover_path: Option<String>,
+    pub embedded_cover: bool,
     pub lyrics_raw: Option<String>,
     pub lyrics_path: Option<String>,
 }
@@ -73,9 +79,18 @@ fn decode_text_bytes(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+const MAX_COVER_BYTES: u64 = 15 * 1024 * 1024;
+
+fn valid_cover_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && (1..=MAX_COVER_BYTES).contains(&m.len()))
+}
+
 fn image_bytes_to_data_url(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
+    use std::io::Read;
+    if !valid_cover_file(path) { return None; }
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(MAX_COVER_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_COVER_BYTES {
         return None;
     }
     let ext = path
@@ -107,10 +122,8 @@ fn find_sidecar_cover(audio_path: &Path) -> Option<String> {
     ];
     for name in candidates {
         let p = parent.join(name);
-        if p.is_file() {
-            if let Some(url) = image_bytes_to_data_url(&p) {
-                return Some(url);
-            }
+        if valid_cover_file(&p) {
+            return Some(p.to_string_lossy().into_owned());
         }
     }
     None
@@ -155,7 +168,7 @@ fn extract_metadata(path: &Path) -> Result<TrackMetadata, String> {
     let mut artist = fallback_artist;
     let mut album = String::new();
     let mut duration = 0.0;
-    let mut cover_data_url: Option<String> = None;
+    let mut embedded_cover = false;
     let mut embedded_lyrics: Option<String> = None;
 
     if let Ok(probe) = Probe::open(path) {
@@ -186,23 +199,13 @@ fn extract_metadata(path: &Path) -> Result<TrackMetadata, String> {
                         embedded_lyrics = Some(s.to_string());
                     }
                 }
-                if let Some(pic) = tag.pictures().first() {
-                    let mime = pic
-                        .mime_type()
-                        .map(|m| m.as_str())
-                        .unwrap_or("image/jpeg");
-                    if !pic.data().is_empty() && pic.data().len() <= 15 * 1024 * 1024 {
-                        cover_data_url =
-                            Some(format!("data:{};base64,{}", mime, BASE64.encode(pic.data())));
-                    }
-                }
+                embedded_cover = tag.pictures().first().is_some_and(|pic|
+                    (1..=MAX_COVER_BYTES).contains(&(pic.data().len() as u64)));
             }
         }
     }
 
-    if cover_data_url.is_none() {
-        cover_data_url = find_sidecar_cover(path);
-    }
+    let cover_path = if embedded_cover { None } else { find_sidecar_cover(path) };
 
     let (lyrics_raw, lyrics_path) = match find_sidecar_lyrics(path) {
         Some((raw, lpath)) => (Some(raw), Some(lpath)),
@@ -217,19 +220,43 @@ fn extract_metadata(path: &Path) -> Result<TrackMetadata, String> {
         artist,
         album,
         duration,
-        cover_data_url,
+        cover_path,
+        embedded_cover,
         lyrics_raw,
         lyrics_path,
     })
 }
 
 #[tauri::command]
-fn inspect_audio_file(path: String) -> Result<TrackMetadata, String> {
-    extract_metadata(Path::new(&path))
+async fn inspect_audio_file(path: String) -> Result<TrackMetadata, String> {
+    tauri::async_runtime::spawn_blocking(move || extract_metadata(Path::new(&path)))
+        .await.map_err(|e| e.to_string())?
+}
+
+// Embedded artwork is loaded only for the active song or a visible queue row.
+// Binary IPC keeps full-size images out of serialized track lists.
+#[tauri::command]
+async fn read_embedded_cover(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&path);
+        if !is_audio_file(path) { return Err("不支持的音频文件".to_string()); }
+        let tagged = Probe::open(path).map_err(|e| e.to_string())?
+            .read().map_err(|e| e.to_string())?;
+        let picture = tagged.primary_tag().or_else(|| tagged.first_tag())
+            .and_then(|tag| tag.pictures().first())
+            .filter(|pic| (1..=MAX_COVER_BYTES).contains(&(pic.data().len() as u64)))
+            .ok_or_else(|| "无法读取内嵌封面".to_string())?;
+        Ok(tauri::ipc::Response::new(picture.data().to_vec()))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn scan_audio_folder(folder: String) -> Result<Vec<TrackMetadata>, String> {
+async fn scan_audio_folder(folder: String) -> Result<Vec<TrackMetadata>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_folder(folder))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn scan_folder(folder: String) -> Result<Vec<TrackMetadata>, String> {
     let root = PathBuf::from(&folder);
     if !root.is_dir() {
         return Err(format!("目录不存在: {folder}"));
@@ -250,6 +277,30 @@ fn scan_audio_folder(folder: String) -> Result<Vec<TrackMetadata>, String> {
         }
     }
     Ok(tracks)
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn shared_cover_is_a_path_and_oversized_images_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let cover = dir.path().join("cover.jpg");
+        fs::write(&cover, vec![42; 768 * 1024]).unwrap();
+        for i in 0..80 {
+            fs::write(dir.path().join(format!("sample-{i}.wav")), b"RIFF").unwrap();
+        }
+        let tracks = scan_folder(dir.path().to_string_lossy().into_owned()).unwrap();
+        assert_eq!(tracks.len(), 80);
+        assert!(tracks.iter().all(|track| track.cover_path.as_deref() == cover.to_str()));
+        let size = serde_json::to_vec(&tracks).unwrap().len();
+        println!("80 tracks, shared 768 KiB cover: {size} bytes");
+        assert!(size < 128 * 1024);
+        fs::File::create(&cover).unwrap().set_len(MAX_COVER_BYTES + 1).unwrap();
+        assert!(find_sidecar_cover(Path::new(&tracks[0].path)).is_none());
+        assert!(image_bytes_to_data_url(&cover).is_none());
+    }
 }
 
 #[tauri::command]
@@ -554,7 +605,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            lyric_ai::lyric_ai_request,
+            platform_marker::get_platform_marker,
+            track_analysis::request_track_analysis,
+            track_analysis::release_track_capture,
             inspect_audio_file,
+            read_embedded_cover,
             scan_audio_folder,
             read_text_file,
             read_image_data_url,
@@ -604,6 +660,9 @@ pub fn run() {
             check_github_update,
             download_github_update
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Lume Player");
+        .build(tauri::generate_context!())
+        .expect("error while building Lume Player")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) { track_analysis::shutdown(); }
+        });
 }

@@ -1,0 +1,112 @@
+{
+  "version": "tifa-1.0-st-q4-tifacpp-0.2.0-g2p-1.0.0-win-x64",
+  "archive": {
+    "name": "tifa-cli-windows-x64-q4.tar.gz",
+    "url": "https://github.com/KakaruHayate/tifa.cpp/releases/download/v0.2.0/tifa-cli-windows-x64-q4.tar.gz",
+    "fallback": "https://api.github.com/repos/KakaruHayate/tifa.cpp/releases/assets/698220602",
+    "source": "KakaruHayate/tifa.cpp v0.2.0 + openvpi/TIFA 1.0 ST",
+    "license": "MPL-2.0 (engine), CC-BY-NC-SA-4.0 (weights)",
+    "bytes": 44686760,
+    "sha256": "18c8c6a11a6163057926f211385607f6bf6c9fe50cf60f4241023a6c0633062b"
+  },
+  "dictionaries": [
+    {
+      "name": "ds-zh-pinyin-lite.txt",
+      "url": "https://raw.githubusercontent.com/openvpi/TIFA/v1.0.0/dictionaries/ds-zh-pinyin-lite.txt",
+      "bytes": 5879,
+      "sha256": "41df515ebb995c120792f99412f85e6468e68bd9b95cb305821aeb15c3e8fef3"
+    },
+    {
+      "name": "ds_cmudict-07b.txt",
+      "url": "https://raw.githubusercontent.com/openvpi/TIFA/v1.0.0/dictionaries/ds_cmudict-07b.txt",
+      "bytes": 3236761,
+      "sha256": "4e57172c13302f9032fd0396a90d29f8f7ba8021c854a6d3d226a979daba8b3d"
+    }
+  ],
+  "members": [
+    {
+      "name": "concrt140.dll",
+      "member": "tifa-cli-windows-x64-q4/concrt140.dll",
+      "bytes": 374200,
+      "sha256": "54716f0738af891f283d213b5c8d11b25896bb8ee3097d301eae718560cf974e"
+    },
+    {
+      "name": "ggml-base.dll",
+      "member": "tifa-cli-windows-x64-q4/ggml-base.dll",
+      "bytes": 667136,
+      "sha256": "12ec5a96e7833436fdb519506d60bc4ca605ff9e13a14d595549f58b5dc51c7c"
+    },
+    {
+      "name": "ggml-cpu.dll",
+      "member": "tifa-cli-windows-x64-q4/ggml-cpu.dll",
+      "bytes": 925696,
+      "sha256": "9e30ee42314ef797e3a52594a2d48424625e12f964ad96e2f95e721f2abcd19e"
+    },
+    {
+      "name": "ggml-vulkan.dll",
+      "member": "tifa-cli-windows-x64-q4/ggml-vulkan.dll",
+      "bytes": 52403200,
+      "sha256": "c28c915762d11aa2dad3321360c8b7e00537a7ffe86761320ad0c0ff8c83034f"
+    },
+    {
+      "name": "ggml.dll",
+      "member": "tifa-cli-windows-x64-q4/ggml.dll",
+      "bytes": 69120,
+      "sha256": "ddba27e7c4af2745f4bbd85bdd78cab58ce66f3041a67022265742c91b2d31a8"
+    },
+    {
+      "name": "tifa.gguf",
+      "member": "tifa-cli-windows-x64-q4/models/tifa.gguf",
+      "bytes": 28318560,
+      "sha256": "6734a989387287a060cc92e313bb590233dab8c6d9cd8af463ea6eda5225a2c3"
+    },
+    {
+      "name": "msvcp140.dll",
+      "member": "tifa-cli-windows-x64-q4/msvcp140.dll",
+      "bytes": 643512,
+      "sha256": "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"
+    },
+    {
+      "name": "msvcp140_1.dll",
+      "member": "tifa-cli-windows-x64-q4/msvcp140_1.dll",
+      "bytes": 35768,
+      "sha256": "206c931bf90fdad8816de3b5e2ef80b2bcaa9406c89ecc05fe6fddffe251e982"
+    },
+    {
+      "name": "msvcp140_2.dll",
+      "member": "tifa-cli-windows-x64-q4/msvcp140_2.dll",
+      "bytes": 274872,
+      "sha256": "d50d7883f20d1dc6191768d3746f52dd9cac89c346ffaed5be1f110c2f34a838"
+    },
+    {
+      "name": "msvcp140_atomic_wait.dll",
+      "member": "tifa-cli-windows-x64-q4/msvcp140_atomic_wait.dll",
+      "bytes": 57792,
+      "sha256": "3d0cbfaa1bf3eecf5a3f4491d2960ee803cb994f30292c6adc4a07c498f60e2b"
+    },
+    {
+      "name": "msvcp140_codecvt_ids.dll",
+      "member": "tifa-cli-windows-x64-q4/msvcp140_codecvt_ids.dll",
+      "bytes": 31160,
+      "sha256": "8a65c7596ef2e6938731f5a1058e7e40145b6d97967cc649231a076b9a608d78"
+    },
+    {
+      "name": "tifa.exe",
+      "member": "tifa-cli-windows-x64-q4/tifa.exe",
+      "bytes": 624128,
+      "sha256": "0a53480d519523d90a956653f644d31e21fadf137f69610291596d694902a2db"
+    },
+    {
+      "name": "vcruntime140.dll",
+      "member": "tifa-cli-windows-x64-q4/vcruntime140.dll",
+      "bytes": 178616,
+      "sha256": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7"
+    },
+    {
+      "name": "vcruntime140_1.dll",
+      "member": "tifa-cli-windows-x64-q4/vcruntime140_1.dll",
+      "bytes": 50112,
+      "sha256": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e"
+    }
+  ]
+}

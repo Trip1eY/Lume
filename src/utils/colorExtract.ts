@@ -1,4 +1,4 @@
-import { PaletteColors, ThemeMode } from '../types';
+import type { PaletteColors, ThemeMode } from '../types';
 
 export interface ExtractedAccent {
   primary: [number, number, number];
@@ -7,6 +7,7 @@ export interface ExtractedAccent {
   richPrimary: [number, number, number];
   richSecondary: [number, number, number];
   deepBg: [number, number, number];
+  temperature: number;
 }
 
 const DEFAULT_ACCENT: ExtractedAccent = {
@@ -16,7 +17,16 @@ const DEFAULT_ACCENT: ExtractedAccent = {
   richPrimary: [64, 152, 186],
   richSecondary: [92, 114, 168],
   deepBg: [10, 15, 22],
+  temperature: 0,
 };
+
+// Signed cool-to-warm bias of the cover's midtones. Ignore near-gray noise
+// and downweight sparse samples (e.g. one colorful logo on a black cover).
+export function coverTemperature(meanRedMinusBlue: number, coverage: number): number {
+  const level = Math.min(1, Math.max(0, (Math.abs(meanRedMinusBlue) - 5) / 45));
+  if (!level || !coverage) return 0;
+  return Math.sign(meanRedMinusBlue) * level * (2 - level) * Math.min(1, coverage / 0.16);
+}
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255;
@@ -154,6 +164,7 @@ export async function extractAlbumAccent(imageUrl?: string): Promise<ExtractedAc
           richPrimary,
           richSecondary,
           deepBg,
+          temperature: coverTemperature(avgRgb[0] - avgRgb[2], count / (size * size)),
         });
       } catch {
         resolve(DEFAULT_ACCENT);
@@ -164,8 +175,24 @@ export async function extractAlbumAccent(imageUrl?: string): Promise<ExtractedAc
   });
 }
 
-export function resolvePalette(theme: ThemeMode, albumAccent?: ExtractedAccent): PaletteColors {
+type Rgb = [number, number, number];
+export function mixRgb(a: Rgb, b: Rgb, amount: number): Rgb {
+  return [Math.round(a[0] + (b[0] - a[0]) * amount), Math.round(a[1] + (b[1] - a[1]) * amount), Math.round(a[2] + (b[2] - a[2]) * amount)];
+}
+
+export function resolvePalette(theme: ThemeMode, albumAccent?: ExtractedAccent, mood?: { warmth: number; intensity: number } | null): PaletteColors {
   const accent = albumAccent ?? DEFAULT_ACCENT;
+  const palette = themePalette(theme, accent);
+  palette.climaxTemperature = accent.temperature;
+  const warmth = Math.max(-1, Math.min(1, mood?.warmth ?? 0));
+  const intensity = Math.max(0, Math.min(1, mood?.intensity ?? 0.5));
+  const thermal: Rgb = warmth < 0 ? [126, 186, 244] : [252, 156, 112];
+  const albumTone = mixRgb(accent.richPrimary, accent.beat, 0.52);
+  palette.climaxAccent = mixRgb(albumTone, thermal, Math.abs(warmth) * (0.18 + intensity * 0.28));
+  return palette;
+}
+
+function themePalette(theme: ThemeMode, accent: ExtractedAccent): PaletteColors {
   switch (theme) {
     case 'album_glow_light':
       return {

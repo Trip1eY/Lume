@@ -11,7 +11,8 @@ interface RustTrackMetadata {
   artist: string;
   album: string;
   duration: number;
-  coverDataUrl?: string | null;
+  coverPath?: string | null;
+  embeddedCover?: boolean;
   lyricsRaw?: string | null;
   lyricsPath?: string | null;
 }
@@ -26,7 +27,8 @@ async function rustMetaToTrack(meta: RustTrackMetadata): Promise<Track> {
     album: meta.album,
     duration: meta.duration,
     audioSrc: convertFileSrc(meta.path),
-    coverUrl: meta.coverDataUrl ?? undefined,
+    coverUrl: meta.coverPath ? convertFileSrc(meta.coverPath) : undefined,
+    embeddedCover: meta.embeddedCover,
     lyricsRaw: meta.lyricsRaw ?? undefined,
     lyricsPath: meta.lyricsPath ?? undefined,
   };
@@ -231,6 +233,30 @@ export async function pickUpdatePackageNative(): Promise<string | null> {
   return selected;
 }
 
+// Only revoke URLs created by the browser importer. Providers and the
+// development preview own their own media URLs.
+const importedUrls = new Set<string>();
+
+export function importWebUrl(file: File) {
+  const url = URL.createObjectURL(file);
+  importedUrls.add(url);
+  return url;
+}
+
+export function releaseUnusedWebUrls(tracks: Track[], current: Track | null, decks: (string | null)[]) {
+  if (!importedUrls.size) return;
+  const keep = new Set([...decks, current?.audioSrc, current?.coverUrl]);
+  for (const track of tracks) {
+    keep.add(track.audioSrc);
+    keep.add(track.coverUrl);
+  }
+  for (const url of importedUrls) {
+    if (keep.has(url)) continue;
+    URL.revokeObjectURL(url);
+    importedUrls.delete(url);
+  }
+}
+
 export function buildTrackFromWebFile(file: File): Track {
   const stem = file.name.replace(/\.[^/.]+$/, '');
   let title = stem;
@@ -241,11 +267,11 @@ export function buildTrackFromWebFile(file: File): Track {
     title = parts.slice(1).join(' - ').trim() || title;
   }
   return {
-    id: `web-${file.name}-${file.size}-${Date.now()}`,
+    id: `web-${crypto.randomUUID()}`,
     title,
     artist,
     album: '',
     duration: 0,
-    audioSrc: URL.createObjectURL(file),
+    audioSrc: importWebUrl(file),
   };
 }

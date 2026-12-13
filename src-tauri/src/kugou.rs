@@ -93,6 +93,7 @@ pub struct KugouPlaylist {
 #[serde(rename_all = "camelCase")]
 pub struct KugouTrackItem {
     pub hash: String,
+    pub audio_id: i64,
     pub hq_hash: Option<String>,
     pub sq_hash: Option<String>,
     pub res_hash: Option<String>,
@@ -744,6 +745,8 @@ fn parse_kugou_track(item: &Value) -> Option<KugouTrackItem> {
 
     Some(KugouTrackItem {
         hash: primary_hash,
+        // MixSongID identifies the album entry, not the recording.
+        audio_id: value_as_i64(item.get("Audioid").or_else(|| item.get("audio_id")).or_else(|| item.get("audioid"))),
         hq_hash,
         sq_hash,
         res_hash,

@@ -14,6 +14,8 @@ interface PreparedTrack {
   fadeSeconds: number;
   immediate: boolean;
   starting: boolean;
+  resume: 'position' | 'start' | 'reconnect' | null;
+  seeks: number;
   handoff: () => void;
   failed: (message: string) => void;
 }
@@ -48,6 +50,12 @@ export class CrossfadePlayer extends EventTarget {
   private fade: Fade | null = null;
   private timer: number | undefined;
   private wake: number | undefined;
+  private deadline: number | undefined;
+  private progressTimer: number | undefined;
+  private playTicket = 0;
+  private wantsPlayback = false;
+  private interrupted = false;
+  private retried = false;
 
   constructor() {
     super();
@@ -60,6 +68,9 @@ export class CrossfadePlayer extends EventTarget {
   }
 
   get element() { return this.active.media; }
+  get needsReconnect() { return this.interrupted || !!this.element.error; }
+  get alreadyRetried() { return this.retried; }
+  get mediaSources() { return this.decks.map(deck => deck.media.getAttribute('src')); }
   get mixing() { return this.fade !== null; }
   getCrossfadeProgress = (): CrossfadeProgress | null => this.fade;
   subscribeCrossfade = (listener: () => void) => {
@@ -135,23 +146,73 @@ export class CrossfadePlayer extends EventTarget {
     this.prepared = null;
     this.clearFade();
     window.clearTimeout(this.wake);
+    window.clearTimeout(this.deadline);
     this.setLevel(this.active, 1);
     this.release(this.decks.find(deck => deck !== this.active)!);
   }
 
   clear() {
+    this.stopMonitoring();
+    this.interrupted = this.retried = false;
     this.cancelTransition();
     this.release(this.active);
     this.dispatchEvent(new Event('sourcechange'));
   }
 
+  private stopMonitoring() {
+    ++this.playTicket;
+    this.wantsPlayback = false;
+    window.clearTimeout(this.progressTimer);
+  }
+
+  private interrupt() {
+    if (!this.wantsPlayback || this.interrupted || this.element.ended) return;
+    window.clearTimeout(this.progressTimer);
+    this.interrupted = true;
+    this.dispatchEvent(new Event('playbackproblem'));
+  }
+
+  // A pending play() or a broken byte range can leave paused=false indefinitely
+  // without emitting an error. Only the foreground clock counts as progress.
+  private monitor() {
+    window.clearTimeout(this.progressTimer);
+    const media = this.element;
+    if (!this.wantsPlayback || !media.hasAttribute('src') || media.ended) return;
+    const start = media.currentTime;
+    this.progressTimer = window.setTimeout(() => {
+      if (media !== this.element || !this.wantsPlayback || media.ended) return;
+      const elapsed = media.currentTime - start;
+      if (Math.abs(elapsed) < 0.01) {
+        this.interrupt();
+        return;
+      }
+      if (elapsed >= 3) this.retried = false;
+      this.interrupted = false;
+      this.monitor();
+    }, 6000);
+  }
+
   async play() {
     const media = this.element;
-    await this.unlock();
-    if (media === this.element && media.hasAttribute('src')) await media.play();
+    const ticket = ++this.playTicket;
+    try {
+      await this.unlock();
+      if (ticket !== this.playTicket || media !== this.element || !media.hasAttribute('src')) return;
+      this.wantsPlayback = true;
+      const playing = media.play();
+      this.monitor();
+      await playing;
+    } catch (error) {
+      // A pause, handoff or newer play request owns the player now.
+      if (ticket !== this.playTicket || media !== this.element) return;
+      if (media.error) { this.interrupt(); return; }
+      this.stopMonitoring();
+      throw error;
+    }
   }
 
   pause() {
+    this.stopMonitoring();
     this.cancelTransition();
     this.element.pause();
   }
@@ -161,19 +222,36 @@ export class CrossfadePlayer extends EventTarget {
     this.cancelTransition();
     const duration = this.element.duration;
     this.element.currentTime = Math.max(0, Math.min(seconds, Number.isFinite(duration) ? duration : seconds));
+    this.interrupted = false;
+    this.monitor();
   }
 
-  prepare(src: string, immediate: boolean, handoff: () => void, failed: (message: string) => void, fadeSeconds = CROSSFADE_SECONDS) {
+  prepare(src: string, immediate: boolean, handoff: () => void, failed: (message: string) => void,
+    fadeSeconds = CROSSFADE_SECONDS, resume: PreparedTrack['resume'] = null) {
     this.cancelTransition();
     const deck = this.decks.find(d => d !== this.active)!;
-    this.prepared = { deck, immediate, handoff, failed, fadeSeconds, starting: false };
+    this.prepared = { deck, immediate, handoff, failed, fadeSeconds, starting: false, resume, seeks: 0 };
+    if (immediate) this.limitWait(this.prepared);
     deck.media.src = src;
     deck.media.load();
     this.tick();
   }
 
+  private limitWait(request: PreparedTrack) {
+    window.clearTimeout(this.deadline);
+    this.deadline = window.setTimeout(() => {
+      if (this.prepared !== request) return;
+      this.cancelTransition();
+      request.failed(request.resume === 'position' || request.resume === 'start'
+        ? '切换音质超时，已保留原音质' : '音频加载超时，请重试');
+    }, 15000);
+  }
+
   startPrepared() {
-    if (this.prepared) this.prepared.immediate = true;
+    if (this.prepared && !this.prepared.immediate) {
+      this.prepared.immediate = true;
+      this.limitWait(this.prepared);
+    }
     this.tick();
   }
 
@@ -202,14 +280,25 @@ export class CrossfadePlayer extends EventTarget {
       next.starting = false;
       return;
     }
-    if (deck === this.active) this.dispatchEvent(new Event(type));
-    if (type === 'timeupdate' || type === 'canplay' || type === 'progress' || type === 'seeked' || type === 'ended') this.tick();
+    if (deck === this.active) {
+      if (type === 'error') this.interrupt();
+      if (type === 'ended') this.stopMonitoring();
+      this.dispatchEvent(new Event(type));
+    }
+    if (type === 'timeupdate' || type === 'canplay' || type === 'progress' || type === 'seeked' ||
+        type === 'ended' || type === 'loadedmetadata' || type === 'durationchange') this.tick();
   }
 
   private promote(next: PreparedTrack) {
+    this.stopMonitoring();
     this.active = next.deck;
+    this.wantsPlayback = !this.element.paused;
+    this.interrupted = false;
+    this.retried = next.resume === 'reconnect';
+    this.monitor();
     next.handoff();
-    this.dispatchEvent(new Event('sourcechange'));
+    // A refreshed URL retains the same track analysis and timeline.
+    this.dispatchEvent(new Event(next.resume === 'reconnect' ? 'seeked' : 'sourcechange'));
   }
 
   private finish(fade: Fade) {
@@ -229,9 +318,48 @@ export class CrossfadePlayer extends EventTarget {
       return;
     }
     const next = this.prepared;
-    if (!next || next.starting || next.deck.media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    if (!next || next.starting) return;
     const outgoing = this.element;
     const incoming = next.deck.media;
+    if (next.resume) {
+      if (incoming.readyState < HTMLMediaElement.HAVE_METADATA || incoming.seeking) return;
+      if (next.resume === 'position' || next.resume === 'reconnect') {
+        if (!Number.isFinite(incoming.duration) || incoming.duration <= 0) return;
+        const target = Math.min(outgoing.currentTime, Math.max(0, incoming.duration - 0.1));
+        const ranges = incoming.seekable;
+        let reachable = target === 0;
+        for (let i = 0; i < ranges.length; i++) {
+          if (ranges.start(i) <= target && ranges.end(i) >= target) reachable = true;
+        }
+        // The outgoing deck keeps playing while the new range loads. Recheck
+        // at handoff, with a bounded retry for slow or inaccurate seeks.
+        const drift = Math.abs(target - incoming.currentTime);
+        const needsSeek = drift > (outgoing.paused ? 0.05 : 0.2) || (!next.seeks && target > 0);
+        if (needsSeek && (!reachable || next.seeks >= 3)) {
+          if (incoming.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+          this.cancelTransition();
+          next.failed('新音源暂时无法定位，已保留原音质');
+          return;
+        }
+        if (needsSeek) {
+          next.seeks++;
+          try {
+            incoming.currentTime = target;
+          } catch {
+            this.cancelTransition();
+            next.failed('新音源无法定位，已保留原音质');
+          }
+          return;
+        }
+      }
+      if (next.resume !== 'reconnect' && outgoing.paused && incoming.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        this.prepared = null;
+        this.promote(next);
+        this.cancelTransition();
+        return;
+      }
+    }
+    if (incoming.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
     const duration = this.crossfadeEnabled
       ? Math.min(next.fadeSeconds, outgoing.duration / 2 || Infinity, incoming.duration / 2 || Infinity)
       : 0;

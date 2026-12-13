@@ -155,6 +155,7 @@ pub struct QqMusicPlaylist {
 #[serde(rename_all = "camelCase")]
 pub struct QqMusicTrackItem {
     pub id: i64,
+    pub preview_ms: Option<[u64; 2]>,
     pub mid: String,
     pub media_mid: String,
     pub vs0: Option<String>,
@@ -612,6 +613,7 @@ fn parse_song_value(item: &Value, reason: Option<String>) -> Option<QqMusicTrack
 
     Some(QqMusicTrackItem {
         id,
+        preview_ms: crate::platform_marker::qq_preview(obj),
         mid,
         media_mid,
         vs0,

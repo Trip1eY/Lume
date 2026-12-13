@@ -16,8 +16,12 @@ import {
   Heart,
   ThumbsDown,
 } from 'lucide-react';
-import { IslandStage, PlayMode, Track } from '../types';
+import { IslandStage, PlayMode, Track, type TrackAnalysisStatus, type TrackIntelligence } from '../types';
 import { CROSSFADE_SECONDS, type CrossfadeProgress } from '../audio/crossfadePlayer';
+import { usableSection } from '../audio/trackIntelligence';
+import { formatClimaxInterval, formatPlaybackTime } from '../utils/playbackLabels';
+import { timeAtPointer } from '../utils/dockControls';
+import { ClimaxMarker } from './ClimaxMarker';
 
 interface ControlDockProps {
   isDark: boolean;
@@ -26,8 +30,15 @@ interface ControlDockProps {
   duration: number;
   volume: number;
   playMode: PlayMode;
+  lyricTimingEnabled: boolean;
+  lyricTimingHint?: string;
+  climaxEnabled: boolean;
   crossfadeEnabled: boolean;
   crossfade: CrossfadeProgress | null;
+  intelligence?: TrackIntelligence | null;
+  analysisStatus?: TrackAnalysisStatus;
+  showClimaxMarkers?: boolean;
+  climaxAccent?: [number, number, number];
   islandStage: IslandStage;
   track: Track | null;
   playlistOpen: boolean;
@@ -41,6 +52,8 @@ interface ControlDockProps {
   onSeek: (time: number) => void;
   onVolumeChange: (v: number) => void;
   onCyclePlayMode: () => void;
+  onToggleLyricTiming: () => void;
+  onToggleClimax: () => void;
   onToggleCrossfade: () => void;
   onToggleLike?: () => void;
   onTrashFm?: () => void;
@@ -50,11 +63,165 @@ interface ControlDockProps {
   onQuickImport: () => void;
 }
 
-function fmt(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '00:00';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+const analysisLabels = {
+  idle: '播放后分析高潮',
+  waiting: '正在读取高潮区间',
+  analyzing: '正在分析高潮区间',
+  unavailable: '此音频暂无法分析高潮',
+  empty: '暂无可靠的高潮区间',
+  off: '高潮分析已关闭',
+};
+
+type ProgressRowProps = Pick<ControlDockProps,
+  'track' | 'duration' | 'currentTime' | 'intelligence' | 'analysisStatus' |
+  'showClimaxMarkers' | 'climaxAccent' | 'crossfade' | 'onSeek'>;
+
+function ProgressRow({
+  track, duration, currentTime, intelligence, analysisStatus, showClimaxMarkers, climaxAccent, crossfade, onSeek,
+}: ProgressRowProps) {
+  const safeDuration = Math.max(0.1, duration || track?.duration || 1);
+  const [dragTime, setDragTime] = React.useState<number | null>(null);
+  const displayTime = dragTime ?? currentTime;
+  const hintId = React.useId();
+  const timePreview = React.useRef<HTMLSpanElement>(null);
+  const previewClock = React.useRef<HTMLSpanElement>(null);
+  // Pointer targets are either a fixed section key or the unmarked rail.
+  // Keyboard focus follows the slider thumb.
+  const [hintTarget, setHintTarget] = React.useState<string>();
+  const previewing = hintTarget !== undefined;
+  const markers = React.useMemo(() => {
+    if (!track || !showClimaxMarkers || !intelligence || (analysisStatus && analysisStatus !== 'ready')) return [];
+    return intelligence.climaxes.flatMap(section => {
+      if (!usableSection(section, safeDuration)) return [];
+      const { startTime, endTime } = section;
+      const end = Math.min(endTime, safeDuration);
+      const interval = formatClimaxInterval({ ...section, endTime: end }, intelligence.mood);
+      const label = section.origin ? interval : `${interval} · 置信度 ${Math.round(section.confidence * 100)}%`;
+      return [{ key: track.id + ':' + startTime, start: startTime, end, label }];
+    });
+  }, [analysisStatus, intelligence, safeDuration, showClimaxMarkers, track]);
+  // Only the outgoing paint lingers. Hit testing and hints use the live list.
+  const [lastMarkers, setLastMarkers] = React.useState(markers);
+  const folding = !showClimaxMarkers && lastMarkers.length > 0;
+  React.useEffect(() => {
+    if (!folding) {
+      setLastMarkers(markers);
+      return;
+    }
+    const timer = window.setTimeout(() => setLastMarkers([]), 180);
+    return () => window.clearTimeout(timer);
+  }, [folding, markers]);
+  const status = analysisStatus ?? (intelligence ? 'ready' : 'idle');
+  const analysisLabel = track && showClimaxMarkers && status !== 'ready' ? analysisLabels[status] : undefined;
+  const markerAt = (time: number) => markers.find(m => time >= m.start && time < m.end);
+  const hint = hintTarget === 'keyboard' ? markerAt(displayTime) : markers.find(m => m.key === hintTarget);
+  const detail = hint?.label ?? analysisLabel;
+  // Keep the outgoing text in place while the capsule contracts to the clock.
+  const [lastDetail, setLastDetail] = React.useState('');
+  React.useEffect(() => { if (detail) setLastDetail(detail); }, [detail]);
+  const pct = track ? Math.max(0, Math.min(100, (displayTime / safeDuration) * 100)) : 0;
+  const progressStyle = {
+    '--marker-accent': climaxAccent && `rgb(${climaxAccent.join(',')})`,
+    ...(crossfade && {
+      '--crossfade-duration': `${crossfade.duration}s`,
+      '--crossfade-from': `${crossfade.from * 100}%`,
+      '--crossfade-to': `${crossfade.to * 100}%`,
+    }),
+  } as React.CSSProperties;
+
+  // The moving clock and its anchor do not need a React render on each pointer event.
+  const positionPreview = React.useCallback((time: number) => {
+    const clock = previewClock.current;
+    const label = formatPlaybackTime(time);
+    if (clock && clock.textContent !== label) clock.textContent = label;
+    timePreview.current?.style.setProperty('--preview-ratio', String(time / safeDuration));
+  }, [safeDuration]);
+  React.useLayoutEffect(() => {
+    if (hintTarget === 'keyboard') positionPreview(displayTime);
+  }, [hintTarget, displayTime, positionPreview]);
+
+  // Use the same full-width coordinates for the hint, the preview and the
+  // eventual seek. Only commit once on release, even for a long network stream.
+  function updatePointer(event: React.PointerEvent<HTMLInputElement>, release = false) {
+    if (!event.isPrimary || !track) return;
+    const dragging = event.currentTarget.hasPointerCapture(event.pointerId);
+    if (release && !dragging) return;
+    const rail = event.currentTarget.getBoundingClientRect();
+    const time = timeAtPointer(event.clientX, rail, safeDuration);
+    if (release) {
+      setDragTime(null);
+      onSeek(time);
+      if (event.pointerType === 'touch' || event.clientX < rail.left || event.clientX > rail.right ||
+          event.clientY < rail.top || event.clientY > rail.bottom) {
+        setHintTarget(undefined);
+        return;
+      }
+    } else if (dragging) {
+      setDragTime(time);
+    }
+    positionPreview(time);
+    const target = markerAt(time)?.key ?? 'rail';
+    if (target !== hintTarget || event.type === 'pointerdown') setHintTarget(target);
+  }
+
+  return (
+    <div className="dock-progress-row">
+      <span className="dock-time">{formatPlaybackTime(displayTime)}</span>
+      <div className="dock-scrubber" data-crossfading={crossfade ? '' : undefined}
+        data-folding={folding ? '' : undefined} style={progressStyle}>
+        {(folding ? lastMarkers : markers).map(marker => (
+          <ClimaxMarker key={marker.key} start={marker.start} end={marker.end} label={folding ? undefined : marker.label}
+            duration={safeDuration} time={displayTime} hovered={marker === hint} crossfading={!!crossfade} />
+        ))}
+        <div className="dock-scrubber-track">
+          <div className="dock-scrubber-fill" style={{ width: `${pct}%` }} />
+          {crossfade && <span key={crossfade.start} className="dock-crossfade-light" aria-hidden="true" />}
+        </div>
+        <span className="dock-time-preview" ref={timePreview} id={hintId} role="tooltip"
+          aria-hidden={!previewing} data-visible={previewing ? '' : undefined}>
+          <span className="dock-preview-clock" ref={previewClock} />
+          <span className="dock-climax-hint" aria-hidden={!detail}>
+            <span>{detail ?? lastDetail}</span>
+          </span>
+        </span>
+        <input
+          type="range"
+          aria-label="播放进度"
+          aria-valuetext={formatPlaybackTime(displayTime)}
+          aria-describedby={previewing ? hintId : undefined}
+          disabled={!track}
+          className="dock-scrubber-input"
+          min={0}
+          max={safeDuration}
+          step={0.05}
+          value={Math.min(displayTime, safeDuration)}
+          onPointerDown={event => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            event.preventDefault();
+            event.currentTarget.focus({ preventScroll: true });
+            event.currentTarget.setPointerCapture(event.pointerId);
+            updatePointer(event);
+          }}
+          onPointerEnter={updatePointer}
+          onPointerMove={updatePointer}
+          onPointerUp={event => updatePointer(event, true)}
+          onLostPointerCapture={() => setDragTime(null)}
+          onPointerLeave={event => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) setHintTarget(undefined);
+          }}
+          onPointerCancel={() => { setDragTime(null); setHintTarget(undefined); }}
+          onFocus={event => { if (event.currentTarget.matches(':focus-visible')) setHintTarget('keyboard'); }}
+          onBlur={() => setHintTarget(undefined)}
+          onKeyDown={event => { if (event.key === 'Escape') setHintTarget(undefined); }}
+          onChange={event => {
+            setHintTarget('keyboard');
+            onSeek(event.currentTarget.valueAsNumber);
+          }}
+        />
+      </div>
+      <span className="dock-time">{track ? formatPlaybackTime(safeDuration) : '00:00'}</span>
+    </div>
+  );
 }
 
 export const ControlDock: React.FC<ControlDockProps> = ({
@@ -64,8 +231,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   duration,
   volume,
   playMode,
+  lyricTimingEnabled,
+  lyricTimingHint,
+  climaxEnabled,
   crossfadeEnabled,
   crossfade,
+  intelligence,
+  analysisStatus,
+  showClimaxMarkers,
+  climaxAccent,
   islandStage,
   track,
   playlistOpen,
@@ -79,6 +253,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onSeek,
   onVolumeChange,
   onCyclePlayMode,
+  onToggleLyricTiming,
+  onToggleClimax,
   onToggleCrossfade,
   onToggleLike,
   onTrashFm,
@@ -87,14 +263,6 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleTweak,
   onQuickImport,
 }) => {
-  const safeDuration = Math.max(0.1, duration || track?.duration || 1);
-  const pct = track ? Math.max(0, Math.min(100, (currentTime / safeDuration) * 100)) : 0;
-  const crossfadeStyle = crossfade ? {
-    '--crossfade-duration': `${crossfade.duration}s`,
-    '--crossfade-from': `${crossfade.from * 100}%`,
-    '--crossfade-to': `${crossfade.to * 100}%`,
-  } as React.CSSProperties : undefined;
-
   const playModeTitle =
     playMode === 'single_loop'
       ? '单曲循环（点击切换随机播放）'
@@ -105,27 +273,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   return (
     <div className={`control-dock-wrap ${isDark ? 'is-dark' : ''}`}>
       <div className="control-dock">
-        {/* Hairline Progress Bar */}
-        <div className="dock-progress-row">
-          <span className="dock-time">{fmt(currentTime)}</span>
-          <div className="dock-scrubber">
-            <div className="dock-scrubber-track" data-crossfading={crossfade ? '' : undefined} style={crossfadeStyle}>
-              <div className="dock-scrubber-fill" style={{ width: `${pct}%` }} />
-              {crossfade && <span key={crossfade.start} className="dock-crossfade-light" aria-hidden="true" />}
-            </div>
-            <input
-              type="range"
-              aria-label="播放进度"
-              className="dock-scrubber-input"
-              min={0}
-              max={safeDuration}
-              step={0.05}
-              value={Math.min(currentTime, safeDuration)}
-              onChange={(e) => onSeek(parseFloat(e.target.value))}
-            />
-          </div>
-          <span className="dock-time">{track ? fmt(safeDuration) : '00:00'}</span>
-        </div>
+        <ProgressRow key={track?.id} track={track} duration={duration} currentTime={currentTime}
+          intelligence={intelligence} analysisStatus={analysisStatus} showClimaxMarkers={showClimaxMarkers}
+          climaxAccent={climaxAccent} crossfade={crossfade} onSeek={onSeek} />
 
         {/* Main Minimalist Controls */}
         <div className="dock-controls-row">
@@ -157,6 +307,30 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           </div>
 
           <div className="dock-group dock-group-center">
+            <button
+              type="button"
+              className={`dock-icon-btn${lyricTimingEnabled ? ' is-active' : ''}`}
+              aria-label="卡点增强"
+              aria-pressed={lyricTimingEnabled}
+              title={`${lyricTimingEnabled ? '关闭' : '开启'}卡点增强 · ${lyricTimingHint || '仅补全没有逐字歌词的歌曲'}`}
+              onClick={onToggleLyricTiming}
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+            >
+              <span className="dock-lyric-symbol" aria-hidden="true">词</span>
+            </button>
+
+            <button
+              type="button"
+              className={`dock-icon-btn${climaxEnabled ? ' is-active' : ''}`}
+              aria-label="高潮模式"
+              aria-pressed={climaxEnabled}
+              title={`${climaxEnabled ? '关闭' : '开启'}高潮模式`}
+              onClick={onToggleClimax}
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+            >
+              <span className="dock-climax-symbol" aria-hidden="true">H</span>
+            </button>
+
             <button
               className={`dock-icon-btn ${playMode !== 'list_loop' ? 'is-active' : ''}`}
               onClick={onCyclePlayMode}

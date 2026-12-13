@@ -1,6 +1,6 @@
 [package]
 name = "lume-player"
-version = "0.6.0"
+version = "0.7.0"
 description = "Lume — Minimalist High-End Lyric Music Player"
 authors = ["Lume"]
 edition = "2021"
@@ -24,6 +24,15 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 url = "2"
 tokio = { version = "1", features = ["net", "io-util", "rt"] }
 flate2 = "1"
+tar = { version = "0.4", default-features = false }
+bytes = "1"
+sha2 = "0.11"
+tempfile = "3"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+pinyin = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
@@ -34,3 +43,7 @@ codegen-units = 1
 lto = "thin"
 opt-level = "s"
 strip = true
+
+# Verify downloaded runtime files before each inference, including in development.
+[profile.dev.package.sha2]
+opt-level = 3

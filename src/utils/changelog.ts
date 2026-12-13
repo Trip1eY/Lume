@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 
 export interface ChangelogEntry {
   version: string;
@@ -8,6 +8,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.7.0',
+    date: '2026-12-14',
+    summary: '高潮演出、本地歌词卡点补全与微调工坊改版',
+    changes: [
+      '点亮底栏 H，查看歌曲高潮区间。九种空间特效随音乐变化，悬停进度条可预览时间。',
+      '微调工坊新增可选的 TIFA Q4 本地模型，补全缺少逐字时间的中英文歌词。',
+      '英文歌词按单词出场，调整背景歌词回声时机和低音律动。',
+      '重新整理微调工坊，改善切歌、播放队列和更新稳定性。',
+    ],
+  },
   {
     version: '0.6.0',
     date: '2026-12-11',

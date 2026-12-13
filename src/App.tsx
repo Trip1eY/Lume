@@ -38,11 +38,16 @@ import {
   qqmusicLikeSong,
 } from './utils/qqmusicBridge';
 import { audioEngine } from './audio/audioEngine';
+import { climaxControls, toggleClimaxMode } from './utils/dockControls';
+import { analysisForTrack, useTrackAnalysis, type AnalysisSource } from './audio/useTrackAnalysis';
+import { useLyricAI } from './audio/lyricAI';
 import { PRELOAD_SECONDS } from './audio/crossfadePlayer';
-import { resolveTrackLyrics, resolveTrackSource } from './audio/trackSource';
+import { mergeOnlineQueue, resolveTrackLyrics, resolveTrackSource } from './audio/trackSource';
 import {
   applyUpdatePackageNative,
   buildTrackFromWebFile,
+  importWebUrl,
+  releaseUnusedWebUrls,
   checkGithubUpdateNative,
   downloadGithubUpdateNative,
   inspectNativeAudioPaths,
@@ -68,10 +73,12 @@ import { SpatialLyricPlane } from './components/SpatialLyricPlane';
 import { DynamicIslandCard } from './components/DynamicIslandCard';
 import { WaveformCanvas } from './components/WaveformCanvas';
 import { ControlDock } from './components/ControlDock';
-import { TweakDrawer } from './components/TweakDrawer';
+import { TweakDrawer, type TweakTab } from './components/TweakDrawer';
 import { PlaylistDrawer } from './components/PlaylistDrawer';
 import { WindowChrome } from './components/WindowChrome';
 import { UpdateModal } from './components/UpdateModal';
+import { useTrackCover } from './components/useTrackCover';
+import type { Showcase } from './showcase/Showcase';
 import { BrandHero } from './components/BrandHero';
 import { PlayerShell } from './components/PlayerShell';
 
@@ -79,6 +86,7 @@ const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg|aac|opus|webm)$/i;
 const LYRIC_EXT_RE = /\.(lrc|txt)$/i;
 const IMAGE_EXT_RE = /\.(jpg|jpeg|png|webp)$/i;
 const UPDATE_EXT_RE = /\.(zip|exe)$/i;
+const climaxPreview = import.meta.env.DEV && !isTauriEnv() && new URLSearchParams(location.search).get('climaxPreview') === '1';
 
 const EFFECT_CYCLE: Array<{ id: SpatialEffectType; label: string; hud: string }> = [
   { id: 'dot_matrix', label: '立体点阵', hud: '3D MATRIX' },
@@ -134,6 +142,7 @@ function neteaseItemToTrack(item: NeteaseTrackItem): Track {
     artist: item.artist,
     album: item.album,
     duration: item.duration,
+    catalogDuration: item.duration,
     audioSrc: '',
     coverUrl: item.coverUrl,
     neteaseId: item.id,
@@ -148,9 +157,11 @@ function kugouItemToTrack(item: KugouTrackItem): Track {
     artist: item.artist,
     album: item.album,
     duration: item.duration,
+    catalogDuration: item.duration,
     audioSrc: '',
     coverUrl: item.coverUrl,
     kugouHash: item.hash,
+    kugouAudioId: item.audioId,
     kugouHqHash: item.hqHash ?? undefined,
     kugouSqHash: item.sqHash ?? undefined,
     kugouResHash: item.resHash ?? undefined,
@@ -167,9 +178,11 @@ function qqItemToTrack(item: QqMusicTrackItem): Track {
     artist: item.artist,
     album: item.album,
     duration: item.duration,
+    catalogDuration: item.duration,
     audioSrc: '',
     coverUrl: item.coverUrl,
     qqMid: item.mid,
+    qqPreviewMs: item.previewMs ?? undefined,
     qqMediaMid: item.mediaMid,
     qqSongId: item.id,
     qqVs0: item.vs0 ?? undefined,
@@ -177,7 +190,7 @@ function qqItemToTrack(item: QqMusicTrackItem): Track {
   };
 }
 
-type SelectionIntent = 'preload' | 'next' | 'select';
+type SelectionIntent = 'preload' | 'next' | 'select' | 'reconnect';
 interface TrackSelection {
   id: string;
   quality: NeteaseQuality;
@@ -186,12 +199,14 @@ interface TrackSelection {
   onHandoff?: () => void;
 }
 
-export const App: React.FC = () => {
+export const App: React.FC<{ showcase?: Showcase }> = ({ showcase }) => {
   const isTauri = useMemo(() => isTauriEnv(), []);
+  const demo = import.meta.env.DEV && !isTauri ? showcase : undefined;
+  const preview = !!demo || climaxPreview;
 
   const [tracks, setTracks] = useState<Track[]>([]);
   const [currentTrackId, setCurrentTrackId] = useState<string>('');
-  const [settings, setSettings] = useState<TweakSettings>(() => loadSettings());
+  const [settings, setSettings] = useState<TweakSettings>(() => demo?.settings ?? loadSettings());
   const [albumAccent, setAlbumAccent] = useState<ExtractedAccent | undefined>(undefined);
 
   // Playback state (high-frequency audioTimeRef avoids 60fps whole-App React re-renders!)
@@ -199,6 +214,24 @@ export const App: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(0);
   const audioTimeRef = useRef<number>(0);
   const [duration, setDuration] = useState(0);
+  const [analysisSource, setAnalysisSource] = useState<AnalysisSource | null>(null);
+  const previewSource = useRef<AnalysisSource | null>(null);
+  useEffect(() => {
+    if (!import.meta.env.DEV || !preview) return;
+    let cancelled = false;
+    let url: string | undefined;
+    const fixture = demo ? Promise.resolve(demo.create) :
+      import('./audio/climaxPreview').then(m => m.createClimaxPreview);
+    void fixture.then(create => {
+      if (cancelled) return;
+      const {track, info} = create();
+      url = track.audioSrc;
+      previewSource.current = { trackId: track.id, isTrial: false, catalogDuration: track.duration, preview: info };
+      setAnalysisSource(previewSource.current);
+      setTracks([track]);
+    });
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
+  }, [demo, preview]);
   const [volume, setVolume] = useState(0.85);
   const soundingTrackRef = useRef<Track | null>(null);
   const selectionRef = useRef<TrackSelection | null>(null);
@@ -232,6 +265,7 @@ export const App: React.FC = () => {
 
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [tweakOpen, setTweakOpen] = useState(false);
+  const [tweakTab, setTweakTab] = useState<TweakTab>('visuals');
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<UpdatePackageInfo | null>(null);
   const [remoteUpdate, setRemoteUpdate] = useState<RemoteUpdateInfo | null>(null);
@@ -239,11 +273,12 @@ export const App: React.FC = () => {
   const [downloadingRemote, setDownloadingRemote] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<UpdateDownloadProgress | null>(null);
   const [autoApplyCountdown, setAutoApplyCountdown] = useState<number | null>(null);
+  const updateGeneration = useRef(0);
   const autoApplyCancelledRef = useRef(false);
   const autoApplyTimerRef = useRef<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [isDragHover, setIsDragHover] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string } | null>(null);
   const [viewportSize, setViewportSize] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 960,
     h: typeof window !== 'undefined' ? window.innerHeight : 680,
@@ -278,11 +313,35 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((message: string) => {
+    setToast({ message });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+  }, []);
+
+  // Opt in only on the web development URL. Never replace a user selection
+  // that finished before the catalog request, and never start playback here.
+  useEffect(() => {
+    if (!import.meta.env.DEV || isTauri || preview) return;
+    const ids = new URLSearchParams(location.search).get('devQueue');
+    if (!ids) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetch('/api/netease/dev-queue?ids=' + encodeURIComponent(ids), { signal })
+      .then(async response => {
+        if (!response.ok) throw new Error();
+        const items: NeteaseTrackItem[] = await response.json();
+        if (!Array.isArray(items) || !items.length) throw new Error();
+        const queue = items.map(neteaseItemToTrack);
+        if (!signal.aborted) setTracks(current => current.length ? current : queue);
+      })
+      .catch(() => { if (!signal.aborted) showToast('测试队列加载失败，可从音乐中心选歌'); });
+    return () => controller.abort();
+  }, [isTauri, preview, showToast]);
 
   // Auto-load saved NetEase & KuGou sessions on startup
   const refreshNeteaseSession = useCallback(async () => {
@@ -329,13 +388,15 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (preview) return;
     refreshNeteaseSession();
     refreshKugouSession();
     refreshQqSession();
-  }, [refreshNeteaseSession, refreshKugouSession, refreshQqSession]);
+  }, [preview, refreshNeteaseSession, refreshKugouSession, refreshQqSession]);
 
   // Notify once right after upgrading to a new version
   useEffect(() => {
+    if (demo) return;
     try {
       const prev = localStorage.getItem('lume_last_seen_version');
       if (prev && prev !== APP_VERSION) {
@@ -345,19 +406,48 @@ export const App: React.FC = () => {
     } catch {
       // Ignore storage errors
     }
-  }, [showToast]);
+  }, [showToast, demo]);
 
-  const handleInspectUpdatePath = useCallback(async (pkgPath: string) => {
+  const handleCancelAutoApply = useCallback(() => {
+    autoApplyCancelledRef.current = true;
+    if (autoApplyTimerRef.current) {
+      window.clearInterval(autoApplyTimerRef.current);
+      autoApplyTimerRef.current = null;
+    }
+    setAutoApplyCountdown(null);
+  }, []);
+
+  const invalidateUpdate = useCallback(() => {
+    handleCancelAutoApply();
+    setCheckingRemote(false);
+    setDownloadingRemote(false);
+    return ++updateGeneration.current;
+  }, [handleCancelAutoApply]);
+
+  const closeUpdate = useCallback(() => {
+    invalidateUpdate();
+    setUpdateModalOpen(false);
+  }, [invalidateUpdate]);
+
+  const openUpdate = useCallback(() => {
+    setPendingUpdate(null);
     setUpdateError(null);
     setUpdateModalOpen(true);
+  }, []);
+  const closePlaylist = useCallback(() => setPlaylistOpen(false), []);
+  const closeTweak = useCallback(() => setTweakOpen(false), []);
+
+  const handleInspectUpdatePath = useCallback(async (pkgPath: string) => {
+    const generation = invalidateUpdate();
+    openUpdate();
     try {
       const info = await inspectUpdatePackageNative(pkgPath);
+      if (generation !== updateGeneration.current) return;
       setPendingUpdate(info);
     } catch (err) {
-      setPendingUpdate(null);
-      setUpdateError(String(err));
+      if (generation === updateGeneration.current) setUpdateError(String(err));
     }
-  }, []);
+  }, [invalidateUpdate, openUpdate]);
 
   const handlePickUpdatePackage = useCallback(async () => {
     if (!isTauri) {
@@ -380,18 +470,10 @@ export const App: React.FC = () => {
     }
   }, [pendingUpdate]);
 
-  const handleCancelAutoApply = useCallback(() => {
-    autoApplyCancelledRef.current = true;
-    if (autoApplyTimerRef.current) {
-      window.clearInterval(autoApplyTimerRef.current);
-      autoApplyTimerRef.current = null;
-    }
-    setAutoApplyCountdown(null);
-  }, []);
-
   const handleDownloadRemoteUpdate = useCallback(
     async (info: RemoteUpdateInfo, autoApply: boolean) => {
       if (!isTauri || !info.downloadUrl) return;
+      const generation = invalidateUpdate();
       autoApplyCancelledRef.current = !autoApply;
       setUpdateError(null);
       setDownloadingRemote(true);
@@ -401,12 +483,14 @@ export const App: React.FC = () => {
       let unlisten: (() => void) | null = null;
       try {
         unlisten = await listenUpdateProgressNative((p) => {
-          setDownloadProgress(p);
+          if (generation === updateGeneration.current) setDownloadProgress(p);
         });
+        if (generation !== updateGeneration.current) return;
         const pkg = await downloadGithubUpdateNative(
           info.downloadUrl,
           info.assetName || `Lume-v${info.latestVersion}-update.zip`
         );
+        if (generation !== updateGeneration.current) return;
         // Merge GitHub Release notes if ZIP manifest had only generic fallback
         const mergedPkg: UpdatePackageInfo =
           info.notes.length > 0 && pkg.notes.length <= 1
@@ -420,6 +504,7 @@ export const App: React.FC = () => {
           setAutoApplyCountdown(sec);
           if (autoApplyTimerRef.current) window.clearInterval(autoApplyTimerRef.current);
           autoApplyTimerRef.current = window.setInterval(() => {
+            if (generation !== updateGeneration.current) return;
             if (autoApplyCancelledRef.current) {
               if (autoApplyTimerRef.current) window.clearInterval(autoApplyTimerRef.current);
               autoApplyTimerRef.current = null;
@@ -440,21 +525,24 @@ export const App: React.FC = () => {
           }, 1000);
         }
       } catch (err) {
+        if (generation !== updateGeneration.current) return;
         setDownloadingRemote(false);
         setUpdateError(String(err));
       } finally {
         if (unlisten) unlisten();
       }
     },
-    [isTauri]
+    [isTauri, invalidateUpdate]
   );
 
   const handleCheckRemoteUpdate = useCallback(
     async (silent = false) => {
+      const generation = invalidateUpdate();
       setCheckingRemote(true);
       if (!silent) setUpdateError(null);
       try {
         const info = await checkGithubUpdateNative();
+        if (generation !== updateGeneration.current) return;
         setRemoteUpdate(info);
         if (info.hasUpdate && info.downloadUrl) {
           showToast(`发现新版本 v${info.latestVersion}，正在自动下载更新包...`);
@@ -467,23 +555,25 @@ export const App: React.FC = () => {
           showToast(`当前已是最新版本 v${info.currentVersion}`);
         }
       } catch (err) {
-        if (!silent) {
+        if (!silent && generation === updateGeneration.current) {
           setUpdateError(String(err));
         }
       } finally {
-        setCheckingRemote(false);
+        if (generation === updateGeneration.current) setCheckingRemote(false);
       }
     },
-    [isTauri, handleDownloadRemoteUpdate, showToast]
+    [isTauri, handleDownloadRemoteUpdate, showToast, invalidateUpdate]
   );
 
   // Automatically check GitHub Releases (Trip1eY/Lume) on desktop startup!
   useEffect(() => {
     if (!isTauri) return;
+    const generation = updateGeneration.current;
     const timer = window.setTimeout(() => {
-      handleCheckRemoteUpdate(true);
+      if (generation === updateGeneration.current) handleCheckRemoteUpdate(true);
     }, 1800);
     return () => {
+      ++updateGeneration.current;
       window.clearTimeout(timer);
       if (autoApplyTimerRef.current) {
         window.clearInterval(autoApplyTimerRef.current);
@@ -505,20 +595,51 @@ export const App: React.FC = () => {
 
   const currentTrackIndex = tracks.findIndex(t => t.id === currentTrackId);
   const queuedTrack = tracks[currentTrackIndex];
-  const currentTrack = queuedTrack ?? soundingTrackRef.current ?? tracks[0] ?? null;
+  const selectedTrack = queuedTrack ?? soundingTrackRef.current ?? tracks[0] ?? null;
+  const cover = useTrackCover(selectedTrack);
+  const currentTrack = useMemo(() => selectedTrack && cover && !selectedTrack.coverUrl
+    ? { ...selectedTrack, coverUrl: cover } : selectedTrack, [selectedTrack, cover]);
   useEffect(() => {
     if (queuedTrack && soundingTrackRef.current?.id === queuedTrack.id) soundingTrackRef.current = queuedTrack;
   }, [queuedTrack]);
-
-  const palette = useMemo(
-    () => resolvePalette(settings.theme, albumAccent),
-    [settings.theme, albumAccent]
-  );
 
   const lyricLines = useMemo(
     () => (currentTrack ? parseLrc(currentTrack.lyricsRaw, duration || currentTrack.duration || 240) : []),
     [currentTrack?.lyricsRaw, duration, currentTrack?.duration]
   );
+  const { controls: lyricAI, displayLines } = useLyricAI(
+    currentTrack, analysisSource, duration, lyricLines, showToast
+  );
+  const lyricAIRef = useRef(lyricAI);
+  lyricAIRef.current = lyricAI;
+  const toggleLyricTiming = async () => {
+    if (lyricAI.enabled) {
+      lyricAI.setEnabled(false);
+      showToast('已关闭卡点增强 · 使用原歌词');
+      return;
+    }
+    if (!await lyricAI.checkReady()) {
+      setTweakTab('local-ai');
+      setTweakOpen(true);
+      return;
+    }
+    lyricAI.setEnabled(true);
+    showToast(lyricLines.some(line => line.words?.length)
+      ? '已开启卡点增强 · 当前歌曲已有逐字歌词' : '已开启卡点增强');
+  };
+  const climax = climaxControls(settings);
+  const { info: intelligence, status: analysisStatus } = useTrackAnalysis(
+    analysisSource?.trackId === currentTrack?.id ? analysisSource : null, duration, lyricLines, climax.enabled);
+  const mood = intelligence?.mood;
+  const palette = useMemo(() => resolvePalette(settings.theme, albumAccent, mood), [settings.theme, albumAccent, mood]);
+  useEffect(() => {
+    audioEngine.climax.setResult(intelligence);
+    audioEngine.climax.mode = settings.climaxMode;
+  }, [analysisSource, intelligence, settings.climaxMode]);
+  useEffect(() => {
+    // Switching scenes mid-chorus keeps the sustained light, not the old entrance.
+    audioEngine.climax.reset(true);
+  }, [settings.spatialEffect, settings.showRibbons]);
 
   const shotPlan = useMemo(
     () =>
@@ -557,6 +678,7 @@ export const App: React.FC = () => {
     (patch: Partial<TweakSettings>) => {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
+        if (patch.climaxMode === 'off' && prev.climaxMode !== 'off') next.lastClimaxMode = prev.climaxMode;
         saveSettings(next);
         return next;
       });
@@ -671,6 +793,9 @@ export const App: React.FC = () => {
   const crossfadeEnabled = settings.crossfadeEnabled === true;
   const crossfade = useSyncExternalStore(audioEngine.subscribeCrossfade, audioEngine.getCrossfadeProgress);
   useEffect(() => { audioEngine.setCrossfadeEnabled(crossfadeEnabled); }, [crossfadeEnabled]);
+  useEffect(() => {
+    releaseUnusedWebUrls(tracks, currentTrack, audioEngine.mediaSources);
+  }, [tracks, currentTrack, crossfade]);
 
   const cancelSelection = useCallback(() => {
     selectionRef.current = null;
@@ -682,6 +807,12 @@ export const App: React.FC = () => {
     selectionRef.current = null;
     navigationRef.current++;
     audioEngine.clear();
+    releaseUnusedWebUrls([], null, []);
+  }, []);
+
+  const replaceOnlineQueue = useCallback((mapped: Track[]) => {
+    const playing = soundingTrackRef.current;
+    setTracks(previous => mergeOnlineQueue(previous, mapped, playing));
   }, []);
 
   const selectTrack = useCallback((
@@ -695,13 +826,17 @@ export const App: React.FC = () => {
       void audioEngine.unlock().catch(() => {});
       if (!soundingTrackRef.current) setCurrentTrackId(track.id);
       if (soundingTrackRef.current?.id === track.id && !qualityOverride && !audioEngine.element.ended) {
-        cancelSelection();
-        if (audioEngine.element.paused) void audioEngine.play().catch(error => showToast(String(error)));
-        return;
+        if (audioEngine.needsReconnect) intent = 'reconnect';
+        else if (intent !== 'reconnect') {
+          cancelSelection();
+          if (audioEngine.element.paused) void audioEngine.play().catch(error => showToast(String(error)));
+          return;
+        }
       }
     }
     const previous = selectionRef.current;
-    if (previous?.id === track.id && previous.quality === quality && !previous.failed) {
+    if (previous?.id === track.id && previous.quality === quality && !previous.failed &&
+        (previous.intent === 'reconnect') === (intent === 'reconnect')) {
       if (immediate) {
         previous.intent = intent;
         if (onHandoff) previous.onHandoff = onHandoff;
@@ -713,8 +848,14 @@ export const App: React.FC = () => {
     const request: TrackSelection = { id: track.id, quality, intent, failed: false, onHandoff };
     selectionRef.current = request;
     const failed = (message: string) => {
-      if (selectionRef.current !== request) return;
+      if (selectionRef.current !== request || request.failed) return;
       request.failed = true;
+      if (request.intent === 'reconnect') {
+        audioEngine.pause();
+        setIsPlaying(false);
+        showToast('恢复播放失败，请点击播放重试');
+        return;
+      }
       if (request.intent !== 'preload' || audioEngine.element.ended) showToast(message);
     };
 
@@ -727,17 +868,34 @@ export const App: React.FC = () => {
         ? { ...t, lyricsRaw: lyrics.lrc, translatedLyricsRaw: lyrics.translatedLrc ?? undefined } : t));
     }).catch(() => {});
 
+    const timeout = window.setTimeout(() => failed('获取音源超时，请重试'), 15000);
     void resolveTrackSource(track, quality).then(source => {
-      if (selectionRef.current !== request) return;
-      audioEngine.prepare(source.url, request.intent !== 'preload', () => {
+      if (selectionRef.current !== request || request.failed) return;
+      const sameTrack = soundingTrackRef.current?.id === track.id;
+      const reconnect = sameTrack && request.intent === 'reconnect';
+      if (reconnect && !!analysisSource?.isTrial !== !!source.trial) {
+        failed('音源版本已变更');
+        return;
+      }
+      const analysis: AnalysisSource = reconnect && analysisSource?.trackId === track.id ? analysisSource
+        : preview && previewSource.current?.trackId === track.id ? { ...previewSource.current }
+        : analysisForTrack(track, source.trial, climaxControls(settingsRef.current).enabled);
+      const resume = reconnect ? 'reconnect' : sameTrack && qualityOverride
+        ? (analysisSource?.isTrial || source.trial ? 'start' : 'position') : null;
+      // Bypass an incomplete cached range only on the local Vite proxy.
+      const url = import.meta.env.DEV && reconnect && source.url.startsWith('/api/media?')
+        ? source.url + '&retry=' + Date.now() : source.url;
+      audioEngine.prepare(url, request.intent !== 'preload', () => {
         if (selectionRef.current !== request) return;
         selectionRef.current = null;
         fmRefillRef.current = '';
         request.onHandoff?.();
         const media = audioEngine.element;
-        const length = Number.isFinite(media.duration) ? media.duration : track.duration;
-        const info = { audioSrc: source.url, duration: length, qualityLabel: source.label };
+        // Keep the catalog time for display only until this deck reports its actual length.
+        const length = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+        const info = { audioSrc: url, duration: length || track.duration, qualityLabel: source.label };
         soundingTrackRef.current = { ...track, ...info };
+        setAnalysisSource(analysis);
         setTracks(list => list.map(t => t.id === track.id ? { ...t, ...info } : t));
         setCurrentTrackId(track.id);
         audioTimeRef.current = media.currentTime;
@@ -746,13 +904,33 @@ export const App: React.FC = () => {
         setIsPlaying(!media.paused);
         clearManualTimers();
         setManualStage(null);
-        if (source.label) {
+        if (reconnect) showToast('已恢复播放');
+        else if (source.label) {
           const lyricFormat = track.neteaseId ? 'YRC' : track.kugouHash ? 'KRC' : 'QRC';
           showToast(`${source.trial ? '试听片段 · ' : ''}${track.title} · ${source.label}${verbatim ? ' · ' + lyricFormat + ' 逐字' : ''}`);
         }
-      }, failed, soundingTrackRef.current?.id === track.id ? 0 : undefined);
-    }).catch((error: Error) => failed(error.message));
-  }, [cancelSelection, clearManualTimers, showToast]);
+      }, failed, sameTrack ? 0 : undefined, resume);
+    }).catch((error: Error) => failed(error.message)).finally(() => window.clearTimeout(timeout));
+  }, [cancelSelection, clearManualTimers, showToast, analysisSource, preview]);
+
+  useEffect(() => {
+    const recover = () => {
+      const track = soundingTrackRef.current;
+      const pending = selectionRef.current;
+      if (!track || (pending && !pending.failed && pending.intent !== 'preload')) return;
+      if (audioEngine.alreadyRetried || !(track.neteaseId || track.qqMid || track.kugouHash)) {
+        cancelSelection();
+        audioEngine.pause();
+        setIsPlaying(false);
+        showToast('播放中断，请点击播放重试');
+        return;
+      }
+      showToast('播放中断，正在重新连接');
+      selectTrack(track, 'reconnect');
+    };
+    audioEngine.addEventListener('playbackproblem', recover);
+    return () => audioEngine.removeEventListener('playbackproblem', recover);
+  }, [selectTrack, cancelSelection, showToast]);
 
   // Infinite Personal FM (私人漫游) batch loader
   const fetchMoreFmBatch = useCallback(
@@ -774,7 +952,7 @@ export const App: React.FC = () => {
           setFmActive(true);
           setFmMode(mode);
           setFmQueue(batch);
-          setTracks(mapped);
+          replaceOnlineQueue(mapped);
           selectTrack(mapped[0]);
           showToast(`私人漫游 · ${FM_MODE_LABELS[mode]}模式`);
         } else {
@@ -793,7 +971,7 @@ export const App: React.FC = () => {
         if (fmFetchingRef.current === revision) fmFetchingRef.current = null;
       }
     },
-    [selectTrack, cancelSelection, showToast]
+    [selectTrack, cancelSelection, showToast, replaceOnlineQueue]
   );
 
   const handleStartPersonalFm = useCallback(
@@ -826,7 +1004,7 @@ export const App: React.FC = () => {
           setQqFmActive(false);
           setKugouFmActive(true);
           setKugouFmQueue(batch);
-          setTracks(mapped);
+          replaceOnlineQueue(mapped);
           selectTrack(mapped[0]);
           showToast('酷狗私人 FM · 猜你喜欢漫游');
         } else {
@@ -845,7 +1023,7 @@ export const App: React.FC = () => {
         if (kugouFmFetchingRef.current === revision) kugouFmFetchingRef.current = null;
       }
     },
-    [selectTrack, cancelSelection, showToast]
+    [selectTrack, cancelSelection, showToast, replaceOnlineQueue]
   );
 
   const handleStartKugouFm = useCallback(() => {
@@ -873,7 +1051,7 @@ export const App: React.FC = () => {
           setKugouFmActive(false);
           setQqFmActive(true);
           setQqFmQueue(batch);
-          setTracks(mapped);
+          replaceOnlineQueue(mapped);
           selectTrack(mapped[0]);
           showToast('QQ 音乐猜你喜欢 · 私人漫游');
         } else {
@@ -892,7 +1070,7 @@ export const App: React.FC = () => {
         if (qqFmFetchingRef.current === revision) qqFmFetchingRef.current = null;
       }
     },
-    [selectTrack, cancelSelection, showToast]
+    [selectTrack, cancelSelection, showToast, replaceOnlineQueue]
   );
 
   const handleStartQqFm = useCallback(() => {
@@ -947,7 +1125,7 @@ export const App: React.FC = () => {
     } else if (tracks.length === 1 || (reason !== 'manual' && settings.playMode === 'single_loop')) {
       if (reason !== 'preload') {
         cancelSelection();
-        if (!soundingTrackRef.current) selectTrack(tracks[0]);
+        if (!soundingTrackRef.current || audioEngine.needsReconnect) selectTrack(tracks[0]);
         else {
           audioEngine.seek(0);
           void audioEngine.play().catch(error => showToast(String(error)));
@@ -1109,18 +1287,28 @@ export const App: React.FC = () => {
     const syncDuration = () => {
       const length = audioEngine.element.duration;
       const track = soundingTrackRef.current;
-      if (!track || !Number.isFinite(length) || length <= 0 || track.duration === length) return;
+      if (!track) return;
+      if (!Number.isFinite(length) || length <= 0) {
+        setDuration(0);
+        return;
+      }
       setDuration(length);
+      if (track.duration === length) return;
       setTracks(list => list.map(t => t.id === track.id ? { ...t, duration: length } : t));
     };
     audioEngine.addEventListener('durationchange', syncDuration);
-    const onEnded = () => advanceQueue('ended');
+    const onEnded = () => {
+      if (demo) { setIsPlaying(false); setCurrentTime(audioEngine.element.duration); }
+      else advanceQueue('ended');
+    };
     audioEngine.addEventListener('play', syncPlaying);
     audioEngine.addEventListener('pause', syncPlaying);
     audioEngine.addEventListener('ended', onEnded);
 
     let rafId = 0;
     const startMs = performance.now();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let cardDim = 1;
     let lastNow = startMs;
     let lastUiSyncMs = startMs;
 
@@ -1151,6 +1339,11 @@ export const App: React.FC = () => {
       const stage = islandStageRef.current;
       const sc = stageScaleRef.current;
       const audioFrame = audioEngine.sample();
+      const analysis = audioEngine.climax.info;
+      const bpm = analysis?.bpm;
+      const beatPhase = bpm && bpm > 0 ? (tAudio * bpm / 60) % 1 : (audioFrame.beatPhase / (2 * Math.PI)) % 1;
+      const dimTarget = stage === 'hidden' ? 1 : stage === 'pill' ? 0.36 : 0.08;
+      cardDim += (dimTarget - cardDim) * (1 - Math.exp(-4 * dt));
       const realSec = (now - startMs) / 1000;
 
       const rigSettings =
@@ -1169,7 +1362,10 @@ export const App: React.FC = () => {
         audioFrame.energy,
         audioFrame.beatPulse,
         mouseNormRef.current.x,
-        mouseNormRef.current.y
+        mouseNormRef.current.y,
+        { beatPhase, downbeats: analysis?.downbeats, playbackTime: tAudio, climaxWeight: audioFrame.climaxWeight,
+          climaxOnset: audioFrame.climaxOnset, buildup: audioFrame.buildup * audioFrame.buildupPower,
+          reducedMotion: reducedMotion.matches, cardDimFactor: cardDim }
       );
       cameraRef.current = pose;
 
@@ -1261,7 +1457,7 @@ export const App: React.FC = () => {
       audioEngine.removeEventListener('pause', syncPlaying);
       audioEngine.removeEventListener('ended', onEnded);
     };
-  }, [advanceQueue]);
+  }, [advanceQueue, demo]);
 
   const togglePlay = useCallback(() => {
     navigationRef.current++;
@@ -1275,6 +1471,12 @@ export const App: React.FC = () => {
       cancelSelection();
     } else if (!soundingTrackRef.current || (pending?.failed && audioEngine.element.ended)) {
       selectTrack(currentTrack);
+    } else if (pending?.intent === 'reconnect' && !pending.failed) {
+      cancelSelection();
+      audioEngine.pause();
+      setIsPlaying(false);
+    } else if (audioEngine.needsReconnect) {
+      selectTrack(currentTrack, 'reconnect');
     } else if (audioEngine.element.paused) {
       void audioEngine.play().catch(error => showToast(String(error)));
     } else {
@@ -1334,7 +1536,7 @@ export const App: React.FC = () => {
 
       if (contextList && contextList.length > 0) {
         const mapped = contextList.map(neteaseItemToTrack);
-        setTracks(mapped);
+        replaceOnlineQueue(mapped);
         const target = mapped.find((t) => t.neteaseId === item.id) ?? neteaseItemToTrack(item);
         selectTrack(target);
       } else {
@@ -1343,7 +1545,7 @@ export const App: React.FC = () => {
         selectTrack(tr);
       }
     },
-    [fmQueue, selectTrack]
+    [fmQueue, selectTrack, replaceOnlineQueue]
   );
 
   const handlePlayKugouTrack = useCallback(
@@ -1358,7 +1560,7 @@ export const App: React.FC = () => {
 
       if (contextList && contextList.length > 0) {
         const mapped = contextList.map(kugouItemToTrack);
-        setTracks(mapped);
+        replaceOnlineQueue(mapped);
         const target =
           mapped.find((t) => t.kugouHash?.toLowerCase() === item.hash.toLowerCase()) ??
           kugouItemToTrack(item);
@@ -1369,7 +1571,7 @@ export const App: React.FC = () => {
         selectTrack(tr);
       }
     },
-    [kugouFmQueue, selectTrack]
+    [kugouFmQueue, selectTrack, replaceOnlineQueue]
   );
 
   const handlePlayQqTrack = useCallback(
@@ -1384,7 +1586,7 @@ export const App: React.FC = () => {
 
       if (contextList && contextList.length > 0) {
         const mapped = contextList.map(qqItemToTrack);
-        setTracks(mapped);
+        replaceOnlineQueue(mapped);
         const target = mapped.find((t) => t.qqMid === item.mid) ?? qqItemToTrack(item);
         selectTrack(target);
       } else {
@@ -1393,7 +1595,7 @@ export const App: React.FC = () => {
         selectTrack(tr);
       }
     },
-    [qqFmQueue, selectTrack]
+    [qqFmQueue, selectTrack, replaceOnlineQueue]
   );
 
   const handleQueueQqTracks = useCallback(
@@ -1422,7 +1624,7 @@ export const App: React.FC = () => {
                   ...t,
                   lyricsRaw: res.lrc,
                   translatedLyricsRaw: res.translatedLrc ?? t.translatedLyricsRaw,
-                  coverUrl: t.coverUrl || item.coverUrl,
+                  coverUrl: t.embeddedCover ? t.coverUrl : t.coverUrl || item.coverUrl,
                 }
               : t
           )
@@ -1466,7 +1668,7 @@ export const App: React.FC = () => {
                   ...t,
                   lyricsRaw: res.lrc,
                   translatedLyricsRaw: res.translatedLrc ?? t.translatedLyricsRaw,
-                  coverUrl: t.coverUrl || item.coverUrl,
+                  coverUrl: t.embeddedCover ? t.coverUrl : t.coverUrl || item.coverUrl,
                 }
               : t
           )
@@ -1501,7 +1703,7 @@ export const App: React.FC = () => {
         setTracks((prev) =>
           prev.map((t) =>
             t.id === currentTrack.id
-              ? { ...t, lyricsRaw: res.lrc, coverUrl: t.coverUrl || item.coverUrl }
+              ? { ...t, lyricsRaw: res.lrc, coverUrl: t.embeddedCover ? t.coverUrl : t.coverUrl || item.coverUrl }
               : t
           )
         );
@@ -1525,7 +1727,7 @@ export const App: React.FC = () => {
         setTracks((prev) =>
           prev.map((t) =>
             t.id === currentTrack.id
-              ? { ...t, lyricsRaw: matched.lyrics.lrc, coverUrl: t.coverUrl || matched.track.coverUrl }
+              ? { ...t, lyricsRaw: matched.lyrics.lrc, coverUrl: t.embeddedCover ? t.coverUrl : t.coverUrl || matched.track.coverUrl }
               : t
           )
         );
@@ -1618,6 +1820,7 @@ export const App: React.FC = () => {
     if (soundingTrackRef.current?.id === trackId) {
       cancelSelection();
       soundingTrackRef.current = null;
+      setAnalysisSource(null);
       audioEngine.clear();
       setCurrentTrackId('');
       setIsPlaying(false);
@@ -1643,6 +1846,12 @@ export const App: React.FC = () => {
           } else if (payload.type === 'drop') {
             setIsDragHover(false);
             const updatePaths = payload.paths.filter((p) => UPDATE_EXT_RE.test(p));
+            if (/\.zip$/i.test(updatePaths[0] || '') && document.querySelector('.glass-drawer.is-open [data-lyric-model-panel]')) {
+              const model = lyricAIRef.current;
+              if (model.state === 'absent' || model.state === 'error') model.importPath(updatePaths[0]);
+              else showToast('当前无法导入歌词模型');
+              return;
+            }
             if (updatePaths.length > 0) {
               await handleInspectUpdatePath(updatePaths[0]);
               return;
@@ -1683,6 +1892,12 @@ export const App: React.FC = () => {
   }, [isTauri, appendTracks, currentTrack?.id, showToast, handleInspectUpdatePath]);
 
   const onPlayerKeyDown = useCallback((e: KeyboardEvent) => {
+    if (demo && e.code !== 'Space' && !e.key.startsWith('Arrow')) return;
+    if (demo && e.target instanceof HTMLButtonElement) return;
+    if (updateModalOpen) {
+      if (e.key === 'Escape') closeUpdate();
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       togglePlay();
@@ -1718,16 +1933,16 @@ export const App: React.FC = () => {
       e.preventDefault();
       setVolume((v) => Math.max(0, +(v - 0.08).toFixed(2)));
     } else if (e.key === 'Escape') {
-      setUpdateModalOpen(false);
       setTweakOpen(false);
       setPlaylistOpen(false);
     }
-  }, [togglePlay, cycleSpatialEffect, handleToggleIslandButton, handleSeek, showToast]);
+  }, [togglePlay, cycleSpatialEffect, handleToggleIslandButton, handleSeek, showToast, updateModalOpen, closeUpdate, demo]);
 
   const handleWebDrop = async (e: React.DragEvent) => {
+    const handled = e.defaultPrevented;
     e.preventDefault();
     setIsDragHover(false);
-    if (isTauri) return;
+    if (isTauri || handled) return;
     const files = Array.from(e.dataTransfer.files);
     const updateFile = files.find((f) => UPDATE_EXT_RE.test(f.name));
     if (updateFile) {
@@ -1758,7 +1973,7 @@ export const App: React.FC = () => {
     }
 
     if (imgFile && currentTrack) {
-      const url = URL.createObjectURL(imgFile);
+      const url = importWebUrl(imgFile);
       setTracks((prev) =>
         prev.map((t) => (t.id === currentTrack.id ? { ...t, coverUrl: url } : t))
       );
@@ -1784,6 +1999,7 @@ export const App: React.FC = () => {
   return (
     <PlayerShell
       palette={palette}
+      skipIntro={!!demo}
       canHideControls={settings.autoHideControls && isPlaying && !playlistOpen && !tweakOpen && !crossfade}
       onPlayerKeyDown={onPlayerKeyDown}
       className={`lume-app ${palette.isDark ? 'theme-dark' : 'theme-light'}`}
@@ -1798,15 +2014,16 @@ export const App: React.FC = () => {
       }}
       onDragOver={(e) => {
         e.preventDefault();
-        if (!isTauri) setIsDragHover(true);
+        if (!demo && !isTauri) setIsDragHover(true);
       }}
       onDragLeave={() => {
         if (!isTauri) setIsDragHover(false);
       }}
-      onDrop={handleWebDrop}
+      onDrop={demo ? event => event.preventDefault() : handleWebDrop}
     >
       {/* Layer 1: Album-Cover Ambient Mesh + Fluid Beat-Reactive Clouds + 3D Bokeh Motes */}
       <AtmosphereCanvas
+        islandStage={stageIslandStage}
         palette={palette}
         settings={settings}
         cameraRef={cameraRef}
@@ -1814,6 +2031,7 @@ export const App: React.FC = () => {
       />
 
       {/* Editorial Perimeter Framing */}
+      {!demo && <>
       <div
         className={`editorial-frame ${palette.isDark ? 'is-dark' : ''}`}
         aria-hidden="true"
@@ -1833,12 +2051,9 @@ export const App: React.FC = () => {
       <WindowChrome
         isDark={palette.isDark}
         isTauri={isTauri}
-        onOpenUpdate={() => {
-          setPendingUpdate(null);
-          setUpdateError(null);
-          setUpdateModalOpen(true);
-        }}
+        onOpenUpdate={openUpdate}
       />
+      </>}
 
       {/* Unified Stage Viewport */}
       <div
@@ -1858,11 +2073,11 @@ export const App: React.FC = () => {
         />
 
         {/* Idle Main-Stage Brand Display (Icon + Lume + Version; auto-hides when music plays) */}
-        <BrandHero
+        {!demo && <BrandHero
           variant="idle"
           isDark={palette.isDark}
           visible={showIdleBrand}
-        />
+        />}
 
         {/* Layer 4: 3D Dynamic Island 3-Stage Morphing Album Cover Card */}
         {currentTrack && !showIdleBrand && (
@@ -1884,7 +2099,7 @@ export const App: React.FC = () => {
         {currentTrack && !showIdleBrand && (
           isSpatialPlane ? (
             <SpatialLyricPlane
-              lines={lyricLines}
+              lines={displayLines}
               activeIndex={activeLyricIndex}
               audioTimeRef={audioTimeRef}
               isPlaying={isPlaying}
@@ -1896,7 +2111,8 @@ export const App: React.FC = () => {
             />
           ) : (
             <LyricStage
-              lines={lyricLines}
+              lines={displayLines}
+              hasLocalTiming={displayLines !== lyricLines}
               activeIndex={activeLyricIndex}
               currentTime={currentTime}
               audioTimeRef={audioTimeRef}
@@ -1916,13 +2132,27 @@ export const App: React.FC = () => {
       </div>
 
       {/* Layer 7: Minimalist Auto-Hiding Control Dock */}
+      {demo ? (
+        <demo.Controls settings={settings} setSettings={setSettings} playing={isPlaying}
+          ready={!!currentTrack} time={currentTime} onToggle={togglePlay} onSeek={handleSeek}
+          volume={volume} setVolume={setVolume} />
+      ) : <>
       <ControlDock
+        intelligence={intelligence}
+        analysisStatus={analysisStatus}
+        showClimaxMarkers={climax.showMarkers}
+        climaxAccent={palette.climaxAccent}
         isDark={palette.isDark}
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}
         volume={volume}
         playMode={settings.playMode}
+        lyricTimingEnabled={lyricAI.enabled}
+        lyricTimingHint={lyricAI.analyzing ? '正在分析，关闭将取消' : lyricAI.trackStatus}
+        onToggleLyricTiming={toggleLyricTiming}
+        climaxEnabled={climax.enabled}
+        onToggleClimax={() => updateSettings({ climaxMode: toggleClimaxMode(settings.climaxMode, settings.lastClimaxMode) })}
         crossfadeEnabled={crossfadeEnabled}
         crossfade={crossfade}
         onToggleCrossfade={() => updateSettings({ crossfadeEnabled: !crossfadeEnabled })}
@@ -1988,7 +2218,7 @@ export const App: React.FC = () => {
         onTrashFmSong={handleTrashFmSong}
         onToggleLikeSong={handleToggleLikeSong}
         onToggleLikeQqSong={handleToggleLikeQqSong}
-        onSelectTrack={(t) => selectTrack(t)}
+        onSelectTrack={selectTrack}
         onRemoveTrack={handleRemoveTrack}
         onImportFiles={handleImportFiles}
         onImportFolder={handleImportFolder}
@@ -2004,11 +2234,14 @@ export const App: React.FC = () => {
         onPlayQqTrack={handlePlayQqTrack}
         onQueueQqTracks={handleQueueQqTracks}
         onApplyQqLyricsOnly={handleApplyQqLyricsOnly}
-        onClose={() => setPlaylistOpen(false)}
+        onClose={closePlaylist}
       />
 
       {/* Right Slide-Over: Fine-Tune Studio (微调工坊) */}
       <TweakDrawer
+        tab={tweakTab}
+        setTab={setTweakTab}
+        lyricAI={lyricAI}
         open={tweakOpen}
         settings={settings}
         isDark={palette.isDark}
@@ -2016,12 +2249,8 @@ export const App: React.FC = () => {
         onReset={resetSettings}
         onPreviewIsland={triggerIslandPreview}
         onHideIsland={hideIslandManual}
-        onOpenUpdate={() => {
-          setPendingUpdate(null);
-          setUpdateError(null);
-          setUpdateModalOpen(true);
-        }}
-        onClose={() => setTweakOpen(false)}
+        onOpenUpdate={openUpdate}
+        onClose={closeTweak}
       />
 
       {/* GitHub Auto-Update + Offline Drag-Drop Update Modal & Concise Changelog */}
@@ -2046,19 +2275,21 @@ export const App: React.FC = () => {
           setPendingUpdate(null);
           setUpdateError(null);
         }}
-        onClose={() => {
-          handleCancelAutoApply();
-          setUpdateModalOpen(false);
-        }}
+        onClose={closeUpdate}
       />
+      </>}
 
       {isDragHover && (
         <div className="drag-overlay">
-          <div className="drag-overlay-box">松开以导入音频 / .lrc / 封面，或拖入 Lume 更新压缩包 (.zip)</div>
+          <div className="drag-overlay-box">松开以导入音频 / .lrc / 封面或 ZIP 文件</div>
         </div>
       )}
 
-      {toast && <div className={`lume-toast ${palette.isDark ? 'is-dark' : ''}`}>{toast}</div>}
+      {toast && (
+        <div className={`lume-toast ${palette.isDark ? 'is-dark' : ''}`} role="status">
+          {toast.message}
+        </div>
+      )}
 
       <input
         ref={audioInputRef}
@@ -2097,7 +2328,7 @@ export const App: React.FC = () => {
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file && currentTrack) {
-            const url = URL.createObjectURL(file);
+            const url = importWebUrl(file);
             setTracks((prev) =>
               prev.map((t) => (t.id === currentTrack.id ? { ...t, coverUrl: url } : t))
             );

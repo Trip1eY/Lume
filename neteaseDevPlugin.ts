@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream } from 'node:stream/web';
 import type { Plugin } from 'vite';
 
 const EAPI_KEY = Buffer.from('e82ckenh8dichen8', 'utf8');
@@ -215,6 +217,12 @@ export function neteaseDevPlugin(): Plugin {
 
         // 1. Streaming CORS-safe Media Proxy for Audio & Covers
         if (rawUrl.startsWith('/api/media')) {
+          const controller = new AbortController();
+          const onClose = () => {
+            if (!res.writableFinished) controller.abort();
+          };
+          res.once('close', onClose);
+          res.setHeader('Cache-Control', 'no-store');
           try {
             const parsed = new URL(rawUrl, 'http://127.0.0.1');
             const target = parsed.searchParams.get('url') || '';
@@ -225,11 +233,14 @@ export function neteaseDevPlugin(): Plugin {
             }
             const headers: Record<string, string> = {
               'User-Agent': BROWSER_UA,
+              'Accept-Encoding': 'identity',
               Referer: 'https://music.163.com/',
             };
             if (req.headers.range) headers.Range = String(req.headers.range);
 
-            const upstream = await fetch(target, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers });
+            const upstream = await fetch(target, {
+              method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers, signal: controller.signal,
+            });
             res.statusCode = upstream.status;
             res.setHeader('Access-Control-Allow-Origin', '*');
             res.setHeader('Accept-Ranges', 'bytes');
@@ -239,28 +250,26 @@ export function neteaseDevPlugin(): Plugin {
             if (cl) res.setHeader('Content-Length', cl);
             const cr = upstream.headers.get('content-range');
             if (cr) res.setHeader('Content-Range', cr);
-            res.setHeader('Cache-Control', 'public, max-age=3600');
+            if (upstream.ok) res.setHeader('Cache-Control', 'public, max-age=3600');
 
             if (req.method === 'HEAD' || !upstream.body) {
               res.end();
               return;
             }
-            const reader = upstream.body.getReader();
-            const pump = async () => {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (res.writableEnded) break;
-                res.write(Buffer.from(value));
-              }
-              res.end();
-            };
-            await pump();
-          } catch (err) {
-            if (!res.headersSent) {
-              res.statusCode = 502;
-              res.end(String(err));
+            // Honour backpressure and close both ends on a truncated stream.
+            await pipeline(upstream.body as ReadableStream<Uint8Array>, res);
+          } catch {
+            controller.abort();
+            if (res.destroyed || res.writableEnded) return;
+            if (res.headersSent) {
+              res.destroy();
+              return;
             }
+            res.removeHeader('Content-Length');
+            res.removeHeader('Content-Range');
+            sendJson(res, 502, { error: '媒体源连接中断' });
+          } finally {
+            res.off('close', onClose);
           }
           return;
         }
@@ -484,6 +493,22 @@ export function neteaseDevPlugin(): Plugin {
             const id = Number(parsed.searchParams.get('id') || '0');
             const { json } = await eapiPost('/api/v1/discovery/simiSong', { songid: id, limit: 12, offset: 0 });
             sendJson(res, 200, (json?.songs || []).map(parseSong).filter(Boolean));
+            return;
+          }
+
+          // Reloadable web-dev queues contain only catalog IDs. Resolve the
+          // stream and lyrics through normal player selection, never on page load.
+          if (route === 'dev-queue') {
+            const ids = [...new Set((parsed.searchParams.get('ids') || '').split(','))];
+            if (ids.length > 30 || ids.some(id => !/^[1-9]\d{0,14}$/.test(id))) {
+              sendJson(res, 400, { error: '曲目编号无效' });
+              return;
+            }
+            const { json } = await eapiPost('/api/v3/song/detail', {
+              c: JSON.stringify(ids.map(id => ({ id: Number(id) }))),
+            });
+            const tracks = (json?.songs || []).map(parseSong);
+            sendJson(res, 200, ids.map(id => tracks.find((t: ReturnType<typeof parseSong>) => t?.id === id)).filter(Boolean));
             return;
           }
 

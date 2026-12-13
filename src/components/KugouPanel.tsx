@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useQrPolling } from './useQrPolling';
 import QRCode from 'qrcode';
 import {
   Calendar,
@@ -87,7 +88,7 @@ export const KugouPanel: React.FC<KugouPanelProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrStatus, setQrStatus] = useState('正在向酷狗申请二维码...');
   const [qrExpired, setQrExpired] = useState(false);
-  const qrTimerRef = useRef<number | null>(null);
+  const { beginQr, stopQrPoll } = useQrPolling();
 
   // Content state
   const [playlists, setPlaylists] = useState<KugouPlaylist[]>([]);
@@ -106,59 +107,51 @@ export const KugouPanel: React.FC<KugouPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const stopQrPoll = useCallback(() => {
-    if (qrTimerRef.current) {
-      window.clearInterval(qrTimerRef.current);
-      qrTimerRef.current = null;
-    }
-  }, []);
-
   const startQrLogin = useCallback(async () => {
-    stopQrPoll();
+    const { signal, poll } = beginQr();
+    setQrDataUrl('');
     setQrExpired(false);
     setQrStatus('正在向酷狗申请二维码...');
     setErrorMsg(null);
     try {
       const { qrKey, qrUrl } = await kugouQrCreate();
+      if (signal.aborted) return;
       const dataUrl = await QRCode.toDataURL(qrUrl, {
         width: 220,
         margin: 3,
         color: { dark: '#111317', light: '#FFFFFF' },
       });
+      if (signal.aborted) return;
       setQrDataUrl(dataUrl);
       setQrStatus('请打开手机酷狗音乐 App 扫码登录');
 
-      qrTimerRef.current = window.setInterval(async () => {
-        try {
-          const check = await kugouQrCheck(qrKey);
-          if (check.status === 0) {
-            stopQrPoll();
-            setQrExpired(true);
-            setQrStatus('二维码已过期，点击刷新重新获取');
-          } else if (check.status === 2) {
-            setQrStatus('已扫码，请在手机酷狗上点击确认...');
-          } else if (check.status === 4) {
-            stopQrPoll();
-            setQrStatus('登录成功！正在同步酷狗歌单与日推...');
-            await onSessionRefresh();
-          }
-        } catch {
-          // Ignore transient polling errors
+      poll(async () => {
+        const check = await kugouQrCheck(qrKey);
+        if (signal.aborted) return;
+        if (check.status === 0) {
+          stopQrPoll();
+          setQrExpired(true);
+          setQrStatus('二维码已过期，点击刷新重新获取');
+        } else if (check.status === 2) {
+          setQrStatus('已扫码，请在手机酷狗上点击确认...');
+        } else if (check.status === 4) {
+          stopQrPoll();
+          setQrStatus('登录成功！正在同步酷狗歌单与日推...');
+          await onSessionRefresh();
         }
       }, 2000);
     } catch (err) {
+      if (signal.aborted) return;
       setQrStatus('酷狗二维码获取失败');
       setErrorMsg(String(err));
     }
-  }, [onSessionRefresh, stopQrPoll]);
+  }, [onSessionRefresh, beginQr, stopQrPoll]);
 
   useEffect(() => {
     if (active && !kugouUser) {
       startQrLogin();
-    } else {
-      stopQrPoll();
     }
-    return () => stopQrPoll();
+    return stopQrPoll;
   }, [active, kugouUser, startQrLogin, stopQrPoll]);
 
   // Load playlists + daily songs once logged in

@@ -264,6 +264,7 @@ function parseTrack(item: any) {
     resHash: resHash || null,
     albumId: String(item.AlbumID ?? item.album_id ?? item.albuminfo?.id ?? ''),
     albumAudioId: Number(item.MixSongID ?? item.mixsongid ?? item.album_audio_id ?? item.audio_id ?? 0),
+    audioId: Number(item.Audioid ?? item.audio_id ?? item.audioid ?? 0),
     title,
     artist,
     album: String(item.AlbumName || item.album_name || item.albuminfo?.name || ''),

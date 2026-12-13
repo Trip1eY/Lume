@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useQrPolling } from './useQrPolling';
 import {
   ChevronLeft,
   Compass,
@@ -93,8 +94,7 @@ export const QqMusicPanel: React.FC<QqMusicPanelProps> = ({
   const [qrImg, setQrImg] = useState('');
   const [qrStatus, setQrStatus] = useState('正在申请微信登录二维码...');
   const [qrExpired, setQrExpired] = useState(false);
-  const qrTimerRef = useRef<number | null>(null);
-  const pollBusyRef = useRef(false);
+  const { beginQr, stopQrPoll } = useQrPolling();
 
   // Content state
   const [playlists, setPlaylists] = useState<QqMusicPlaylist[]>([]);
@@ -112,63 +112,48 @@ export const QqMusicPanel: React.FC<QqMusicPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const stopQrPoll = useCallback(() => {
-    if (qrTimerRef.current) {
-      window.clearInterval(qrTimerRef.current);
-      qrTimerRef.current = null;
-    }
-    pollBusyRef.current = false;
-  }, []);
-
   const startQrLogin = useCallback(
     async (method: QqLoginMethod) => {
-      stopQrPoll();
+      const { signal, poll } = beginQr();
       setQrExpired(false);
       setQrImg('');
       setQrStatus(method === 'wx' ? '正在向微信开放平台申请二维码...' : '正在向 QQ 申请登录二维码...');
       setErrorMsg(null);
       try {
         const res = await qqmusicQrCreate(method);
+        if (signal.aborted) return;
         setQrImg(res.qrImg);
         setQrStatus(method === 'wx' ? '请使用手机微信扫一扫登录' : '请使用手机 QQ 扫一扫登录');
 
-        qrTimerRef.current = window.setInterval(async () => {
-          if (pollBusyRef.current) return;
-          pollBusyRef.current = true;
-          try {
-            const check = await qqmusicQrCheck(res.qrKey);
-            if (check.status === 0 || check.status === 3) {
-              stopQrPoll();
-              setQrExpired(true);
-              setQrStatus(check.message || '二维码已失效，点击刷新');
-            } else if (check.status === 2) {
-              setQrStatus(check.message || '已扫码，请在手机上点击确认...');
-            } else if (check.status === 4) {
-              stopQrPoll();
-              setQrStatus('登录成功！正在同步 QQ 音乐歌单与推荐...');
-              await onSessionRefresh();
-            }
-          } catch {
-            // Ignore transient polling hiccups
-          } finally {
-            pollBusyRef.current = false;
+        poll(async () => {
+          const check = await qqmusicQrCheck(res.qrKey);
+          if (signal.aborted) return;
+          if (check.status === 0 || check.status === 3) {
+            stopQrPoll();
+            setQrExpired(true);
+            setQrStatus(check.message || '二维码已失效，点击刷新');
+          } else if (check.status === 2) {
+            setQrStatus(check.message || '已扫码，请在手机上点击确认...');
+          } else if (check.status === 4) {
+            stopQrPoll();
+            setQrStatus('登录成功！正在同步 QQ 音乐歌单与推荐...');
+            await onSessionRefresh();
           }
         }, 2200);
       } catch (err) {
+        if (signal.aborted) return;
         setQrStatus('二维码获取失败');
         setErrorMsg(String(err));
       }
     },
-    [onSessionRefresh, stopQrPoll]
+    [onSessionRefresh, beginQr, stopQrPoll]
   );
 
   useEffect(() => {
     if (active && !qqUser) {
       startQrLogin(loginMethod);
-    } else {
-      stopQrPoll();
     }
-    return () => stopQrPoll();
+    return stopQrPoll;
   }, [active, qqUser, loginMethod, startQrLogin, stopQrPoll]);
 
   // Load user playlists + radar once logged in

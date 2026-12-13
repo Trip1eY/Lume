@@ -113,7 +113,8 @@ export function projectRelative3D(
   ry: number,
   rz: number,
   basis: CameraBasis,
-  focusZ = 340
+  focusZ = 340,
+  out?: Projected3D
 ): Projected3D {
   const x1 = rx * basis.cosY - rz * basis.sinY;
   const z1 = rx * basis.sinY + rz * basis.cosY;
@@ -125,16 +126,19 @@ export function projectRelative3D(
   const y3 = x1 * basis.sinR + y2 * basis.cosR;
 
   const zCam = z2 + basis.focal;
-  if (zCam < 48) {
-    return { sx: 0, sy: 0, zCam, scale: 0, dof: 1, visible: false };
-  }
-
-  const scale = basis.focal / zCam;
-  const sx = basis.cx + x3 * scale;
-  const sy = basis.cy + y3 * scale;
-  const dof = Math.min(1, Math.abs(z2 - focusZ) / 540);
-
-  return { sx, sy, zCam, scale, dof, visible: true };
+  const visible = zCam >= 48;
+  const scale = visible ? basis.focal / zCam : 0;
+  const sx = visible ? basis.cx + x3 * scale : 0;
+  const sy = visible ? basis.cy + y3 * scale : 0;
+  const dof = visible ? Math.min(1, Math.abs(z2 - focusZ) / 540) : 1;
+  if (!out) return { sx, sy, zCam, scale, dof, visible };
+  out.sx = sx;
+  out.sy = sy;
+  out.zCam = zCam;
+  out.scale = scale;
+  out.dof = dof;
+  out.visible = visible;
+  return out;
 }
 
 function mulberry32(seed: number): () => number {
@@ -577,6 +581,41 @@ export function sampleSpineAtS(plan: ShotPlan, s: number): SampledPathPoint {
   };
 }
 
+export interface ClimaxCameraInput {
+  beatPhase: number;
+  downbeats?: readonly number[];
+  playbackTime?: number;
+  climaxWeight: number;
+  climaxOnset: number;
+  buildup?: number;
+  reducedMotion: boolean;
+  cardDimFactor: number;
+}
+
+function musicalSway(beatPhase: number, bars: readonly number[] | undefined, time: number) {
+  const beat = Math.sin(beatPhase * Math.PI * 2);
+  if (!bars || bars.length < 2) return beat;
+  let lo = 0;
+  let hi = bars.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (bars[mid] <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!lo || lo === bars.length) return beat;
+  const span = bars[lo] - bars[lo - 1];
+  return span > 0 ? 0.35 * beat + 0.65 * Math.sin(2 * Math.PI * (time - bars[lo - 1]) / span) : beat;
+}
+
+// Leave rolls below the knee unchanged and blend the soft ceiling in with the section.
+function climaxRoll(roll: number, weight: number) {
+  const magnitude = Math.abs(roll);
+  if (!weight || magnitude <= 6) return roll;
+  const limited = 6 + 1.5 * Math.tanh((magnitude - 6) / 1.5);
+  const t = Math.min(1, weight / 0.15);
+  return roll + (Math.sign(roll) * limited - roll) * t * t * (3 - 2 * t);
+}
+
 /**
  * True 3D Cinematic Steadicam Physics Rig:
  * Supports 4 distinct camera languages:
@@ -648,10 +687,23 @@ export class CinematicCameraRig {
     audioEnergy: number,
     beatPulse: number,
     mouseNormX: number,
-    mouseNormY: number
+    mouseNormY: number,
+    climax?: ClimaxCameraInput,
   ): CameraPose {
     const safeDt = Math.min(0.04, Math.max(0.001, dt));
     const depth = Math.max(0, settings.spatialDepth);
+    const enabled = climax && !climax.reducedMotion && settings.climaxCameraMotion &&
+      settings.climaxMode !== 'off' && settings.cameraMode !== 'static';
+    const dim = enabled ? Math.max(0, Math.min(1, climax.cardDimFactor)) : 0;
+    const weight = dim * (climax?.climaxWeight ?? 0);
+    const onset = dim * (climax?.climaxOnset ?? 0);
+    const sway = weight && climax ? musicalSway(climax.beatPhase, climax.downbeats, climax.playbackTime ?? adjustedTime) : 0;
+    const swayRoll = sway * weight * Math.min(2.5, 2.2 * settings.cameraTilt);
+    const swayYaw = sway * weight * 3.6;
+    const swayPitch = sway * weight * 1.4;
+    const inward = dim * (climax?.buildup ?? 0);
+    const pullbackZ = (130 * weight - 44 * inward) * depth * (settings.cameraMode === 'spatial_warp' ? 0.5 : 1);
+    const zoomDip = weight * 0.13 + onset * 0.04 - inward * 0.055;
 
     const springStep = (val: number, vel: number, target: number, freq: number, zeta: number) => {
       const f = freq * Math.PI * 2;
@@ -667,20 +719,20 @@ export class CinematicCameraRig {
       const staticZ = (Math.sin(realTimeSec * 0.32) * 26 - beatPulse * 18) * depth;
       [this.x, this.vx] = springStep(this.x, this.vx, 0, 1.1, 0.94);
       [this.y, this.vy] = springStep(this.y, this.vy, 0, 1.1, 0.94);
-      [this.z, this.vz] = springStep(this.z, this.vz, islandStage === 'hidden' ? staticZ : 0, 1.0, 0.92);
-      [this.rot, this.vRot] = springStep(this.rot, this.vRot, 0, 1.1, 0.94);
-      [this.zoom, this.vZoom] = springStep(this.zoom, this.vZoom, 1, 1.1, 0.94);
+      [this.z, this.vz] = springStep(this.z, this.vz, (islandStage === 'hidden' ? staticZ : 0) + pullbackZ, 1.0, 0.92);
+      [this.rot, this.vRot] = springStep(this.rot, this.vRot, swayRoll, 1.1, 0.94);
+      [this.zoom, this.vZoom] = springStep(this.zoom, this.vZoom, 1 - zoomDip, 1.1, 0.94);
       [this.pitch, this.vPitch] = springStep(
         this.pitch,
         this.vPitch,
-        islandStage === 'hidden' ? staticPitch : staticPitch * 0.35,
+        (islandStage === 'hidden' ? staticPitch : staticPitch * 0.35) + swayPitch,
         1.05,
         0.9
       );
       [this.yaw, this.vYaw] = springStep(
         this.yaw,
         this.vYaw,
-        islandStage === 'hidden' ? staticYaw : staticYaw * 0.35,
+        (islandStage === 'hidden' ? staticYaw : staticYaw * 0.35) + swayYaw,
         1.05,
         0.9
       );
@@ -689,7 +741,7 @@ export class CinematicCameraRig {
         x: this.x,
         y: this.y,
         z: this.z,
-        rot: this.rot,
+        rot: climaxRoll(this.rot, weight),
         zoom: this.zoom,
         pitch: this.pitch,
         yaw: this.yaw,
@@ -814,7 +866,7 @@ export class CinematicCameraRig {
     // Warp mode gets a lively, flexible Z spring so dives & pullbacks feel effortless and physical!
     const zFreq = isWarp ? moveFreq * 1.06 : isRandom ? moveFreq * 0.98 : 1.12;
     const zZeta = isWarp ? 0.82 : 0.88;
-    [this.z, this.vz] = springStep(this.z, this.vz, finalTargetZ, zFreq, zZeta);
+    [this.z, this.vz] = springStep(this.z, this.vz, finalTargetZ + pullbackZ, zFreq, zZeta);
 
     const totalSpeed = Math.hypot(xySpeed, this.vz);
     const warpIntensity = Math.min(1, Math.abs(this.vz) / 680 + (isWarp ? 0.14 : 0));
@@ -824,7 +876,7 @@ export class CinematicCameraRig {
       Math.max(-4.8, Math.min(4.8, (this.vy / (totalSpeed + 240)) * (isWarp ? 5.2 : 3.8))) *
       settings.cameraTilt;
     const targetRot = islandStage === 'hidden' ? wp.rot + dynamicBank : 0;
-    [this.rot, this.vRot] = springStep(this.rot, this.vRot, targetRot, 1.02, 0.9);
+    [this.rot, this.vRot] = springStep(this.rot, this.vRot, targetRot + swayRoll, 1.02, 0.9);
 
     // Wide-angle 3D spatial orbit (stronger in spatial_warp & random_drift!)
     const yawLimit = isWarp ? 19 : isRandom ? 17 : 12.5;
@@ -842,8 +894,8 @@ export class CinematicCameraRig {
         ? (wp.pitch * wpAngleWeight + velPitch - mouseNormY * 5.8 + Math.cos(realTimeSec * 0.37) * 2.2) * depth
         : -mouseNormY * 3.2 * depth;
 
-    [this.yaw, this.vYaw] = springStep(this.yaw, this.vYaw, targetYaw, 1.08, 0.87);
-    [this.pitch, this.vPitch] = springStep(this.pitch, this.vPitch, targetPitch, 1.08, 0.87);
+    [this.yaw, this.vYaw] = springStep(this.yaw, this.vYaw, targetYaw + swayYaw, 1.08, 0.87);
+    [this.pitch, this.vPitch] = springStep(this.pitch, this.vPitch, targetPitch + swayPitch, 1.08, 0.87);
 
     const panZoomDip = Math.min(0.085, xySpeed * 0.00012) * (0.7 + 0.35 * depth);
     const beatZoomLift = beatPulse * 0.024 + audioEnergy * 0.012;
@@ -851,13 +903,13 @@ export class CinematicCameraRig {
       islandStage === 'hidden'
         ? wp.zoom - panZoomDip + beatZoomLift + Math.sin(realTimeSec * 0.36) * 0.012
         : 1.0;
-    [this.zoom, this.vZoom] = springStep(this.zoom, this.vZoom, targetZoom, 1.06, 0.92);
+    [this.zoom, this.vZoom] = springStep(this.zoom, this.vZoom, targetZoom - zoomDip, 1.06, 0.92);
 
     return {
       x: this.x,
       y: this.y,
       z: this.z,
-      rot: this.rot,
+      rot: climaxRoll(this.rot, weight),
       zoom: this.zoom,
       pitch: this.pitch,
       yaw: this.yaw,

@@ -4,9 +4,30 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Lume — Minimalist Lyric Player</title>
+    <!-- This must work even if the JS entry or its CSS never loads. -->
+    <style>
+      #startup-recovery { display: none }
+      #root:empty + #startup-recovery {
+        position: fixed; inset: 0; display: grid; place-content: center;
+        justify-items: center; gap: 16px; background: #f6f8fb; color: #242831;
+        font: 14px/1.6 system-ui, sans-serif;
+        animation: show-recovery .2s 2s both;
+      }
+      #startup-recovery strong { font-size: 24px; letter-spacing: .14em; font-weight: 400 }
+      #startup-recovery a { color: white; background: #171a21; border-radius: 12px; padding: 8px 22px; text-decoration: none }
+      @keyframes show-recovery {
+        from { opacity: 0; visibility: hidden }
+        to { opacity: 1; visibility: visible }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <main id="startup-recovery" role="status">
+      <strong>Lume</strong>
+      <span>播放器尚未就绪，请稍后重试</span>
+      <a href="">重新加载</a>
+    </main>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

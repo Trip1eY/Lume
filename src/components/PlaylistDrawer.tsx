@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useTrackCover } from './useTrackCover';
+import { useQrPolling } from './useQrPolling';
 import QRCode from 'qrcode';
 import {
   X,
@@ -127,7 +129,100 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
+function QueueCover({ track }: { track: Track }) {
+  const url = useTrackCover(track, true);
+  return (
+    <div className="playlist-thumb">
+      {url ? <img loading="lazy" decoding="async" src={url} alt="" /> : <Music2 size={14} strokeWidth={1.6} />}
+    </div>
+  );
+}
+
+type QueueProps = Pick<PlaylistDrawerProps, 'currentTrack' | 'onSelectTrack' | 'onRemoveTrack'> & { all: Track[] };
+
+const QueueList = React.memo(function QueueList({ all, currentTrack, onSelectTrack, onRemoveTrack }: QueueProps) {
+  // 50px item + 4px gap. Keep a small overscan for keyboard focus and fast scrolling.
+  const rowHeight = 54;
+  const listRef = React.useRef<HTMLDivElement>(null);
+  const [first, setFirst] = useState(0);
+  const [visible, setVisible] = useState(14);
+  React.useLayoutEffect(() => {
+    const el = listRef.current!;
+    const measure = () => setVisible(Math.ceil(el.clientHeight / rowHeight));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const onScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    setFirst(Math.floor(event.currentTarget.scrollTop / rowHeight));
+  };
+  const start = Math.max(0, Math.min(first, all.length - visible) - 4);
+  const end = Math.min(all.length, start + visible + 9);
+  const tracks = all.slice(start, end);
+  return (
+    <div className="drawer-body playlist-list" ref={listRef} onScroll={onScroll}>
+      {tracks.length === 0 && (
+        <div className="playlist-drop-hint" style={{ marginTop: 18 }}>
+          播放队列为空 · 点击上方导入本地音频，或切换到「网易 / 酷狗 / QQ」点播曲目
+        </div>
+      )}
+      {start > 0 && <div style={{ flex: `0 0 ${start * rowHeight - 4}px` }} />}
+      {tracks.map((track) => {
+        const isActive = Boolean(currentTrack && track.id === currentTrack.id);
+        return (
+          <div
+            key={track.id}
+            className={`playlist-item ${isActive ? 'is-active' : ''}`}
+            onClick={() => onSelectTrack(track)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelectTrack(track);
+              }
+            }}
+          >
+            <QueueCover track={track} />
+            <div className="playlist-meta">
+              <div className="playlist-title">
+                <span>{track.title}</span>
+                {track.neteaseId && <span className="mini-tag tag-netease">网易</span>}
+                {track.kugouHash && <span className="mini-tag tag-kugou">酷狗</span>}
+                {track.qqMid && <span className="mini-tag tag-qq">QQ</span>}
+                {track.qualityLabel && <span className="mini-tag tag-vip">{track.qualityLabel}</span>}
+                {track.isDemo && <span className="mini-tag">演示</span>}
+                {track.lyricsRaw && <span className="mini-tag">LRC</span>}
+              </div>
+              <div className="playlist-sub">{track.artist}</div>
+            </div>
+            <div className="playlist-right">
+              <span className="playlist-dur">{formatDuration(track.duration)}</span>
+              <button
+                className="playlist-del"
+                title="移出队列"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemoveTrack(track.id);
+                }}
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          </div>
+        );
+      })}
+
+      {end < all.length && <div style={{ flex: `0 0 ${(all.length - end) * rowHeight - 4}px` }} />}
+      <div className="playlist-drop-hint">
+        支持拖入本地音频 / .lrc / 封面，或切到「网易 / 酷狗 / QQ」直连歌单与私人漫游
+      </div>
+    </div>
+  );
+});
+
+export const PlaylistDrawer = React.memo(function PlaylistDrawer({
   open,
   tracks,
   currentTrack,
@@ -174,7 +269,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
   onQueueQqTracks,
   onApplyQqLyricsOnly,
   onClose,
-}) => {
+}: PlaylistDrawerProps) {
   const [tab, setTab] = useState<LeftTab>('netease');
   const [subTab, setSubTab] = useState<NeteaseSubTab>('fm');
 
@@ -182,7 +277,7 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrStatus, setQrStatus] = useState<string>('正在生成网易云二维码...');
   const [qrExpired, setQrExpired] = useState(false);
-  const qrTimerRef = useRef<number | null>(null);
+  const { beginQr, stopQrPoll } = useQrPolling();
 
   // NetEase content state
   const [userPlaylists, setUserPlaylists] = useState<NeteasePlaylist[]>([]);
@@ -200,60 +295,52 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const stopQrPoll = useCallback(() => {
-    if (qrTimerRef.current) {
-      window.clearInterval(qrTimerRef.current);
-      qrTimerRef.current = null;
-    }
-  }, []);
-
   const startQrLogin = useCallback(async () => {
-    stopQrPoll();
+    const { signal, poll } = beginQr();
+    setQrDataUrl('');
     setQrExpired(false);
     setQrStatus('正在向网易云申请二维码...');
     setErrorMsg(null);
     try {
       const { unikey, qrUrl } = await neteaseQrCreate();
+      if (signal.aborted) return;
       const dataUrl = await QRCode.toDataURL(qrUrl, {
         width: 210,
         margin: 2,
         color: { dark: '#111317', light: '#FFFFFF' },
       });
+      if (signal.aborted) return;
       setQrDataUrl(dataUrl);
       setQrStatus('请打开手机网易云音乐 App 扫码登录');
 
-      qrTimerRef.current = window.setInterval(async () => {
-        try {
-          const check = await neteaseQrCheck(unikey);
-          if (check.code === 800) {
-            stopQrPoll();
-            setQrExpired(true);
-            setQrStatus('二维码已过期，点击刷新重新获取');
-          } else if (check.code === 802) {
-            setQrStatus('已扫码，请在手机端点击确认登录...');
-          } else if (check.code === 803) {
-            stopQrPoll();
-            setQrStatus('登录成功！正在同步你的歌单与私人漫游...');
-            await onSessionRefresh();
-          }
-        } catch {
-          // Ignore transient polling hiccups
+      poll(async () => {
+        const check = await neteaseQrCheck(unikey);
+        if (signal.aborted) return;
+        if (check.code === 800) {
+          stopQrPoll();
+          setQrExpired(true);
+          setQrStatus('二维码已过期，点击刷新重新获取');
+        } else if (check.code === 802) {
+          setQrStatus('已扫码，请在手机端点击确认登录...');
+        } else if (check.code === 803) {
+          stopQrPoll();
+          setQrStatus('登录成功！正在同步你的歌单与私人漫游...');
+          await onSessionRefresh();
         }
       }, 2000);
     } catch (err) {
+      if (signal.aborted) return;
       setQrStatus('二维码获取失败');
       setErrorMsg(String(err));
     }
-  }, [onSessionRefresh, stopQrPoll]);
+  }, [onSessionRefresh, beginQr, stopQrPoll]);
 
   // Auto-generate QR when drawer opens in NetEase tab while logged out
   useEffect(() => {
     if (open && tab === 'netease' && !neteaseUser) {
       startQrLogin();
-    } else {
-      stopQrPoll();
     }
-    return () => stopQrPoll();
+    return stopQrPoll;
   }, [open, tab, neteaseUser, startQrLogin, stopQrPoll]);
 
   // Auto-load NetEase user playlists, daily recommendations & radar when logged in
@@ -956,70 +1043,10 @@ export const PlaylistDrawer: React.FC<PlaylistDrawerProps> = ({
             ))}
           </div>
 
-          <div className="drawer-body playlist-list">
-            {tracks.length === 0 && (
-              <div className="playlist-drop-hint" style={{ marginTop: 18 }}>
-                播放队列为空 · 点击上方导入本地音频，或切换到「网易 / 酷狗 / QQ」点播曲目
-              </div>
-            )}
-            {tracks.map((track) => {
-              const isActive = Boolean(currentTrack && track.id === currentTrack.id);
-              return (
-                <div
-                  key={track.id}
-                  className={`playlist-item ${isActive ? 'is-active' : ''}`}
-                  onClick={() => onSelectTrack(track)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectTrack(track);
-                    }
-                  }}
-                >
-                  <div className="playlist-thumb">
-                    {track.coverUrl ? (
-                      <img src={track.coverUrl} alt="" />
-                    ) : (
-                      <Music2 size={14} strokeWidth={1.6} />
-                    )}
-                  </div>
-                  <div className="playlist-meta">
-                    <div className="playlist-title">
-                      <span>{track.title}</span>
-                      {track.neteaseId && <span className="mini-tag tag-netease">网易</span>}
-                      {track.kugouHash && <span className="mini-tag tag-kugou">酷狗</span>}
-                      {track.qqMid && <span className="mini-tag tag-qq">QQ</span>}
-                      {track.qualityLabel && <span className="mini-tag tag-vip">{track.qualityLabel}</span>}
-                      {track.isDemo && <span className="mini-tag">演示</span>}
-                      {track.lyricsRaw && <span className="mini-tag">LRC</span>}
-                    </div>
-                    <div className="playlist-sub">{track.artist}</div>
-                  </div>
-                  <div className="playlist-right">
-                    <span className="playlist-dur">{formatDuration(track.duration)}</span>
-                    <button
-                      className="playlist-del"
-                      title="移出队列"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveTrack(track.id);
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
-            <div className="playlist-drop-hint">
-              支持拖入本地音频 / .lrc / 封面，或切到「网易 / 酷狗 / QQ」直连歌单与私人漫游
-            </div>
-          </div>
+          <QueueList all={tracks} currentTrack={currentTrack} onSelectTrack={onSelectTrack}
+            onRemoveTrack={onRemoveTrack} />
         </>
       )}
     </aside>
   );
-};
+});
