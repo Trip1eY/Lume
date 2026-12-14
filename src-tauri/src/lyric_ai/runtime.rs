@@ -1,7 +1,7 @@
 //! TIFA 1.0 ST Q4. All input names are generated locally, never taken from song metadata.
 use super::{
     align::{Lexicon, Line, Unit},
-    store, Timings, CANCELLED, FAILED,
+    store, Timings, APPLE_SILICON, CANCELLED, ENGINE, FAILED,
 };
 use std::{
     fs::{self, File},
@@ -21,9 +21,53 @@ const MIN_CONFIDENCE: f64 = 0.50;
 const MAX_START_DRIFT: f64 = 0.200;
 const TEMP_FAILED: &str = "无法暂存歌词分析片段，请检查磁盘空间";
 
+// The upstream macOS archive links Metal but omits its shader library.
+// Do not attempt to load a shader from the user's system or working directory.
+const BACKENDS: &[&str] = if APPLE_SILICON {
+    &["cpu"]
+} else {
+    &["vulkan", "cpu"]
+};
+
+#[cfg(target_os = "macos")]
+pub(super) fn loader_present() -> bool {
+    static COMPATIBLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .filter(|v| v.status.success())
+            .and_then(|v| String::from_utf8(v.stdout).ok())
+            .and_then(|v| v.trim().split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 14)
+    });
+    *COMPATIBLE
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn loader_present() -> bool {
     std::env::var_os("SystemRoot")
         .is_some_and(|base| Path::new(&base).join("System32/vulkan-1.dll").is_file())
+}
+
+pub(super) fn engine(root: &Path) -> Result<Command, String> {
+    let mut cmd = Command::new(root.join(ENGINE));
+    #[cfg(target_os = "macos")]
+    {
+        // The release's LC_RPATH points at the upstream build runner. Scope
+        // lookup to our verified libraries for this child only. Reject ':'.
+        let library_path = std::env::join_paths([root]).map_err(|_| "模型路径不能包含冒号")?;
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("DYLD_LIBRARY_PATH", library_path)
+            .env("VECLIB_MAXIMUM_THREADS", "2");
+    }
+    cmd.env("TIFA_GGML_THREADS", "2")
+        .env("OMP_NUM_THREADS", "2")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(cmd)
 }
 
 #[derive(Default)]
@@ -73,7 +117,7 @@ impl Task {
         if clips.is_empty() {
             return Ok(timings);
         }
-        for backend in ["vulkan", "cpu"] {
+        for &backend in BACKENDS {
             self.check()?;
             let out = work.path().join(backend);
             fs::create_dir(&out).map_err(|_| TEMP_FAILED)?;
@@ -159,27 +203,21 @@ impl Task {
     }
 
     fn execute(&self, root: &Path, cwd: &Path, backend: &str) -> Result<Option<i32>, String> {
-        let mut cmd = Command::new(root.join("tifa.exe"));
-        cmd.current_dir(cwd)
-            .args([
-                "align",
-                "input",
-                "-m",
-                "../tifa.gguf",
-                "--transcriptions-csv",
-                "labels.csv",
-                "--skip-handling",
-                "preserve",
-                "--backend",
-                backend,
-                "-o",
-                backend,
-            ])
-            .env("TIFA_GGML_THREADS", "2")
-            .env("OMP_NUM_THREADS", "2")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let mut cmd = engine(root)?;
+        cmd.current_dir(cwd).args([
+            "align",
+            "input",
+            "-m",
+            "../tifa.gguf",
+            "--transcriptions-csv",
+            "labels.csv",
+            "--skip-handling",
+            "preserve",
+            "--backend",
+            backend,
+            "-o",
+            backend,
+        ]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

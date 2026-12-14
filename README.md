@@ -1,6 +1,6 @@
 # Lume
 
-面向 Windows 的 3D 空间歌词音乐播放器，基于 Tauri v2、React 19 和 Rust。
+基于 Tauri v2、React 19 和 Rust 的 3D 空间歌词音乐播放器。Windows 版已发布，[macOS 版正在测试](docs/macos.md)。
 
 ## 核心特性
 
@@ -10,10 +10,10 @@
   - **QQ 音乐**支持扫码登录、歌单、搜索和 QRC 逐字歌词。
   - **网易云音乐**：手机扫码登录，支持云歌单、我喜欢的音乐、8 模式私人漫游、每日推荐、雷达相似歌曲、YRC 逐字歌词与无损 FLAC / Hi-Res。
   - **酷狗音乐（主版）**：手机扫码登录，支持云歌单、我喜欢、猜你喜欢私人 FM、每日推荐、新歌速递、全曲库搜索与 KRC 毫秒级逐字歌词原生解码。
-- **GitHub Releases 自动检查更新**：每次启动自动核对 [Releases](https://github.com/Trip1eY/Lume/releases/latest) 版本号，版本落后时自动下载 `.zip` 更新包校验并无感热替换重启，同时保留本地拖入 `.zip` 离线升级通道。
+- **Windows 自动更新**启动时核对 [Releases](https://github.com/Trip1eY/Lume/releases/latest) 版本号，可自动下载并校验更新包，也支持拖入本地 `.zip` 升级。
 - **本地音乐支持**：支持拖入本地音频（MP3/FLAC/WAV/M4A 等）、`.lrc` 歌词与封面，支持列表循环 / 单曲循环 / 随机播放。
 
-## 安装与更新
+## Windows 安装与更新
 
 - **首次安装**可运行 v0.5.0 的 Windows 安装程序，启动后即可更新到最新版。[下载 Windows 安装程序](https://github.com/Trip1eY/Lume/releases/download/v0.5.0/Lume_0.5.0_x64-setup.exe)
 - **自动更新**：`v0.4.0` 及以上版本启动时会自动检测 GitHub Releases 并自动下载更新。

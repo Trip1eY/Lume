@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog';
 import {
+  isMacDesktop,
   RemoteUpdateInfo,
   UpdateDownloadProgress,
   UpdatePackageInfo,
@@ -103,7 +104,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 ? `正在自动下载 v${remoteUpdate?.latestVersion || '新版本'}`
                 : pendingPackage
                 ? '更新包已就绪'
-                : `Lume v${APP_VERSION} · 自动更新与日志`}
+                : `Lume v${APP_VERSION} · ${isMacDesktop ? 'macOS' : '自动更新与日志'}`}
             </span>
           </div>
           <button className="icon-btn-subtle" onClick={onClose} title="关闭">
@@ -241,8 +242,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
             </div>
           ) : (
-            /* State C: GitHub Auto-Update Card + Offline Drag-Drop Entry + Concise Changelog */
             <>
+              {isMacDesktop ? (
+                <div className="update-drop-card">
+                  <div className="update-drop-icon"><PackageCheck size={20} /></div>
+                  <div className="update-drop-text">
+                    <div className="update-drop-title">Mac 版手动更新</div>
+                    <div className="update-drop-desc">
+                      退出 Lume 后，打开与你的 Mac 芯片匹配的 DMG，将 Lume 拖入「应用程序」并替换旧版。
+                    </div>
+                  </div>
+                </div>
+              ) : <>
               <div className="update-drop-card update-cloud-card">
                 <div className="update-drop-icon">
                   {remoteUpdate && !remoteUpdate.hasUpdate ? (
@@ -303,6 +314,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   选择压缩包
                 </button>
               </div>
+              </>}
 
               <div className="tweak-group-title">版本更新日志</div>
               <div className="changelog-list">

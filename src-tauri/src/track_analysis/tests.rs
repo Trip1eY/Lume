@@ -66,7 +66,7 @@ fn wait_for_result(service: &Service, path: Option<&Path>, duration: f64)
         std::thread::sleep(Duration::from_millis(25));
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn native_wav_service_cache_and_vetoes() {
     let temp = tempfile::tempdir().unwrap();
@@ -125,7 +125,7 @@ fn feed(service: &Service, data: &[u8], start: usize, end: usize,
         tap.push(&Bytes::copy_from_slice(b));
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn ranged_stream_joins_only_verified_complete_object() {
     let dir = tempfile::tempdir().unwrap();
@@ -154,7 +154,57 @@ fn ranged_stream_joins_only_verified_complete_object() {
     assert!(!other.root.exists(),"holes and unverified representations cannot populate cache");
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_unknown_mime_capture_decodes_and_cancels_between_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let song = dir.path().join("audio-fixture.bin");
+    fs::write(&song, wave(true, 64)).unwrap();
+    let polls = std::cell::Cell::new(0);
+    let interrupted = decoder::decode(&song, || {
+        polls.set(polls.get() + 1);
+        polls.get() >= 12
+    });
+    assert!(interrupted.is_none());
+    assert_eq!(polls.get(), 12, "cancellation must interrupt a valid stream");
+
+    let full = decoder::decode(&song, || false).expect("WAV with a generic capture suffix");
+    assert_eq!(full.seconds, 64.);
+    let result = serde_json::to_value(full.evaluate(&[])).unwrap();
+    assert_eq!(result["climaxes"].as_array().unwrap().len(), 1);
+    assert!((result["climaxes"][0]["startTime"].as_f64().unwrap() - 24.).abs() < 2.);
+    fs::write(&song, b"not an audio file").unwrap();
+    assert!(decoder::decode(&song, || false).is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_compressed_capture_keeps_timing_without_a_file_extension_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.wav");
+    let song = dir.path().join("音乐 100% #专辑.m4a");
+    let capture = dir.path().join("audio-capture.bin");
+    fs::write(&source, wave(true, 64)).unwrap();
+    // Apple's bundled encoder only creates the test fixture. The decoder
+    // itself never invokes an executable or requires a third-party codec.
+    let status = std::process::Command::new("/usr/bin/afconvert")
+        .args(["-f", "m4af", "-d", "aac"])
+        .arg(&source)
+        .arg(&song)
+        .status()
+        .expect("macOS system audio encoder");
+    assert!(status.success());
+    let local = decoder::decode(&song, || false).expect("AAC in M4A");
+    fs::rename(&song, &capture).unwrap();
+    let staged = decoder::decode(&capture, || false).expect("AAC in a generic capture");
+    assert!((staged.seconds - 64.).abs() < 0.2);
+    assert_eq!(local.seconds, staged.seconds);
+    let result = serde_json::to_value(staged.evaluate(&[])).unwrap();
+    assert_eq!(result["climaxes"].as_array().unwrap().len(), 1);
+    assert!((result["climaxes"][0]["startTime"].as_f64().unwrap() - 24.).abs() < 2.);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 #[ignore =
 "optional codec probe; requires local FFmpeg with MP3, FLAC, and AAC encoders"]
@@ -175,7 +225,7 @@ fn desktop_compressed_formats() {
             decoder::decode(&output,
                     ||
                         false).unwrap_or_else(||
-                    panic!("MF could not decode {extension}"));
+                    panic!("native decoder could not decode {extension}"));
         assert!((features.seconds-64.).abs()<0.2);
         assert_eq!(serde_json::to_value(features.evaluate(&[])).unwrap()["climaxes"].as_array().unwrap().len(),1,"{extension}");
     }
@@ -272,7 +322,7 @@ fn failed_capture_recovers_on_new_selection_and_release_checks_generation() {
     assert!(!service.root.exists());
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn paused_http_playback_completes_same_response_and_waits_for_actual_duration() {
     use std::sync::atomic::AtomicUsize;

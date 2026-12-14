@@ -16,6 +16,9 @@ use tempfile::NamedTempFile;
 const CANCELLED: &str = "歌词分析已取消";
 const FAILED: &str = "模型运行失败，请检查模型文件或重新安装";
 const MAX_ZIP: usize = 64 * 1024 * 1024;
+const APPLE_SILICON: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+const SUPPORTED: bool = APPLE_SILICON || cfg!(all(windows, target_arch = "x86_64"));
+const ENGINE: &str = if APPLE_SILICON { "tifa" } else { "tifa.exe" };
 
 struct Paths {
     model: PathBuf,
@@ -36,7 +39,11 @@ fn paths(dev: bool) -> Result<Paths, String> {
         .join(".lume-player")
     };
     Ok(Paths {
-        model: base.join("models").join("lyric-tifa-q4-v1"),
+        model: base.join("models").join(if APPLE_SILICON {
+            "lyric-tifa-q4-v1-macos-arm64"
+        } else {
+            "lyric-tifa-q4-v1"
+        }),
         cache: base.join("analysis-cache").join("lyrics"),
     })
 }
@@ -171,7 +178,11 @@ fn run_job(
     Ok(json!({ "timings": timings }))
 }
 
-const MISSING_LOADER: &str = "缺少 Vulkan 运行库。请先安装或更新显卡驱动，再重新打开微调工坊。";
+const MISSING_LOADER: &str = if APPLE_SILICON {
+    "歌词补全需要 macOS 14 或更高版本。仍可使用原有歌词。"
+} else {
+    "缺少 Vulkan 运行库。请先安装或更新显卡驱动，再重新打开微调工坊。"
+};
 
 fn model_status(root: &std::path::Path, loader_present: bool) -> Value {
     let mut status = store::status(root);
@@ -184,12 +195,16 @@ fn model_status(root: &std::path::Path, loader_present: bool) -> Value {
 }
 
 fn handle(request: Value, dev: bool) -> Result<Value, String> {
+    let request = serde_json::from_value::<Request>(request).map_err(|_| "模型请求无效")?;
+    if !SUPPORTED {
+        let message = "歌词补全仅支持 Windows x64 和 macOS 14 以上的 Apple 芯片 Mac。仍可使用原有歌词。";
+        return match request {
+            Request::Status => Ok(json!({"state":"unsupported","error":message})),
+            _ => Err(message.into()),
+        };
+    }
     let paths = paths(dev)?;
     let root = &paths.model;
-    let request = serde_json::from_value::<Request>(request).map_err(|_| "模型请求无效")?;
-    if !cfg!(all(windows, target_arch = "x86_64")) {
-        return Ok(json!({"state":"unsupported","error":"目前仅支持 Windows x64"}));
-    }
     // The published Windows engine links ggml-vulkan.dll at process startup,
     // even when the chosen inference backend is CPU. Avoid a loader error dialog.
     let loader_present = runtime::loader_present();
@@ -354,9 +369,7 @@ mod tests {
 
     #[test]
     fn browser_rejects_paths_and_unmatched_jobs() {
-        assert!(
-            handle(json!({"op":"importPath","path":"bad.zip"}), true).is_err() || !cfg!(windows)
-        );
-        assert!(handle(json!({"op":"finish","id":"stale"}), true).is_err() || !cfg!(windows));
+        assert!(handle(json!({"op":"importPath","path":"bad.zip"}), true).is_err());
+        assert!(handle(json!({"op":"finish","id":"stale"}), true).is_err());
     }
 }

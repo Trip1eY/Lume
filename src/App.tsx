@@ -52,6 +52,7 @@ import {
   downloadGithubUpdateNative,
   inspectNativeAudioPaths,
   inspectUpdatePackageNative,
+  isMacDesktop,
   isTauriEnv,
   listenUpdateProgressNative,
   pickAudioFilesNative,
@@ -565,9 +566,9 @@ export const App: React.FC<{ showcase?: Showcase }> = ({ showcase }) => {
     [isTauri, handleDownloadRemoteUpdate, showToast, invalidateUpdate]
   );
 
-  // Automatically check GitHub Releases (Trip1eY/Lume) on desktop startup!
+  // The in-place updater handles Windows EXE/ZIP packages only.
   useEffect(() => {
-    if (!isTauri) return;
+    if (!isTauri || isMacDesktop) return;
     const generation = updateGeneration.current;
     const timer = window.setTimeout(() => {
       if (generation === updateGeneration.current) handleCheckRemoteUpdate(true);
@@ -1853,6 +1854,10 @@ export const App: React.FC<{ showcase?: Showcase }> = ({ showcase }) => {
               return;
             }
             if (updatePaths.length > 0) {
+              if (isMacDesktop) {
+                showToast('Mac 版请使用 DMG 安装，歌词模型 ZIP 可在「本地 AI 增强」中导入');
+                return;
+              }
               await handleInspectUpdatePath(updatePaths[0]);
               return;
             }
@@ -1892,6 +1897,14 @@ export const App: React.FC<{ showcase?: Showcase }> = ({ showcase }) => {
   }, [isTauri, appendTracks, currentTrack?.id, showToast, handleInspectUpdatePath]);
 
   const onPlayerKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.isComposing || e.altKey || e.ctrlKey) return;
+    if (e.metaKey) {
+      if (isMacDesktop && !demo && !updateModalOpen && !e.repeat && e.code === 'KeyO') {
+        e.preventDefault();
+        void (e.shiftKey ? handleImportFolder() : handleImportFiles());
+      }
+      return;
+    }
     if (demo && e.code !== 'Space' && !e.key.startsWith('Arrow')) return;
     if (demo && e.target instanceof HTMLButtonElement) return;
     if (updateModalOpen) {
@@ -1936,7 +1949,7 @@ export const App: React.FC<{ showcase?: Showcase }> = ({ showcase }) => {
       setTweakOpen(false);
       setPlaylistOpen(false);
     }
-  }, [togglePlay, cycleSpatialEffect, handleToggleIslandButton, handleSeek, showToast, updateModalOpen, closeUpdate, demo]);
+  }, [togglePlay, cycleSpatialEffect, handleToggleIslandButton, handleSeek, showToast, updateModalOpen, closeUpdate, demo, handleImportFiles, handleImportFolder]);
 
   const handleWebDrop = async (e: React.DragEvent) => {
     const handled = e.defaultPrevented;

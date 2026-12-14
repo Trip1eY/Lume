@@ -7,8 +7,12 @@ import { platformMarkerDevPlugin } from './platformMarkerDevPlugin';
 import { lyricAiDevPlugin } from './lyricAiDevPlugin';
 
 const host = process.env.TAURI_DEV_HOST;
+const platform = process.env.TAURI_ENV_PLATFORM || process.platform;
+const macOS = platform === 'darwin' || platform === 'macos';
 
 export default defineConfig({
+  define: { 'import.meta.env.LUME_MACOS': JSON.stringify(macOS) },
+  build: macOS ? { target: 'safari16' } : {},
   plugins: [react(), lyricAiDevPlugin(), platformMarkerDevPlugin(), neteaseDevPlugin(), kugouDevPlugin(), qqmusicDevPlugin()],
   clearScreen: false,
   server: {

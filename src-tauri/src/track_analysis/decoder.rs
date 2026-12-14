@@ -17,15 +17,20 @@ pub(super) fn lower_priority() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::{decode, lower_priority};
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn lower_priority() {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn decode(_: &Path, _: impl Fn() -> bool) -> Option<Features> {
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct Downsampler {
     rate: usize,
     channels: usize,
@@ -36,7 +41,7 @@ struct Downsampler {
     output: super::rules::Extractor,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Downsampler {
     fn new(rate: usize, channels: usize, bits: usize, stride: usize) -> Option<Self> {
         if !(8_000..=384_000).contains(&rate) || !(1..=32).contains(&channels)

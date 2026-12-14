@@ -10,6 +10,7 @@ mod netease;
 mod netease_crypto;
 mod qqmusic;
 mod qqmusic_crypto;
+#[cfg(windows)]
 mod updater;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -31,6 +32,7 @@ use qqmusic::{
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use updater::{RemoteUpdateInfo, UpdatePackageInfo};
 use walkdir::WalkDir;
 
@@ -571,22 +573,26 @@ async fn qqmusic_get_lyrics(
     qqmusic::get_lyrics(&song_mid, song_id).await
 }
 
-// --- Offline Drag-and-Drop & GitHub Releases Auto-Update Commands ---
+// Only Windows can inspect or install the EXE/ZIP update format.
+#[cfg(windows)]
 #[tauri::command]
 fn inspect_update_package(path: String) -> Result<UpdatePackageInfo, String> {
     updater::inspect_update_package(&path)
 }
 
+#[cfg(windows)]
 #[tauri::command]
 fn apply_update_package(app: tauri::AppHandle, path: String) -> Result<(), String> {
     updater::apply_update_package(app, &path)
 }
 
+#[cfg(windows)]
 #[tauri::command]
 async fn check_github_update() -> Result<RemoteUpdateInfo, String> {
     updater::check_github_update().await
 }
 
+#[cfg(windows)]
 #[tauri::command]
 async fn download_github_update(
     app: tauri::AppHandle,
@@ -655,9 +661,13 @@ pub fn run() {
             qqmusic_search,
             qqmusic_get_song_url,
             qqmusic_get_lyrics,
+            #[cfg(windows)]
             inspect_update_package,
+            #[cfg(windows)]
             apply_update_package,
+            #[cfg(windows)]
             check_github_update,
+            #[cfg(windows)]
             download_github_update
         ])
         .build(tauri::generate_context!())

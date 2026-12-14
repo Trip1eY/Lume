@@ -28,6 +28,7 @@ export interface CrossfadeProgress {
 interface Fade extends CrossfadeProgress {
   next: PreparedTrack;
   outgoing: Deck;
+  manualGain: boolean;
 }
 
 function progressAt(media: HTMLMediaElement, secondsAhead = 0) {
@@ -99,8 +100,14 @@ export class CrossfadePlayer extends EventTarget {
         console.warn('[Lume] Web Audio unavailable', error);
       }
     }
-    if (this.context?.state === 'suspended') return this.context.resume();
-    return Promise.resolve();
+    return this.resumeContext() ?? Promise.resolve();
+  }
+
+  private resumeContext() {
+    // WebKit also reports "interrupted" after system audio interruptions.
+    const state: string | undefined = this.context?.state;
+    if (this.context && (state === 'suspended' || state === 'interrupted')) return this.context.resume();
+    return null;
   }
 
   private setLevel(deck: Deck, level: number) {
@@ -311,8 +318,10 @@ export class CrossfadePlayer extends EventTarget {
     if (this.fade) {
       const fade = this.fade;
       const p = Math.min(1, (this.clock - fade.start) / fade.duration);
-      if (!fade.outgoing.gain) this.setLevel(fade.outgoing, Math.cos(p * Math.PI / 2));
-      if (!fade.next.deck.gain) this.setLevel(fade.next.deck, Math.sin(p * Math.PI / 2));
+      if (fade.manualGain) {
+        this.setLevel(fade.outgoing, Math.cos(p * Math.PI / 2));
+        this.setLevel(fade.next.deck, Math.sin(p * Math.PI / 2));
+      }
       if (p >= 0.5 && this.active !== fade.next.deck) this.promote(fade.next);
       if (p >= 1) this.finish(fade);
       return;
@@ -352,17 +361,21 @@ export class CrossfadePlayer extends EventTarget {
           return;
         }
       }
-      if (next.resume !== 'reconnect' && outgoing.paused && incoming.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      if (next.resume !== 'reconnect' && outgoing.paused) {
+        if (incoming.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
         this.prepared = null;
         this.promote(next);
         this.cancelTransition();
         return;
       }
     }
-    if (incoming.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
     const duration = this.crossfadeEnabled
       ? Math.min(next.fadeSeconds, outgoing.duration / 2 || Infinity, incoming.duration / 2 || Infinity)
       : 0;
+    // WKWebView may preload only metadata until play(). Let a direct start
+    // request more data, but never attenuate a playing deck on metadata alone.
+    const directStart = (next.immediate || outgoing.ended) && (outgoing.paused || outgoing.ended || !duration);
+    if (incoming.readyState < (directStart ? HTMLMediaElement.HAVE_METADATA : HTMLMediaElement.HAVE_FUTURE_DATA)) return;
     const remaining = outgoing.duration - outgoing.currentTime;
     if (!next.immediate && !outgoing.ended) {
       if (!duration || outgoing.paused || outgoing.seeking || !Number.isFinite(remaining)) return;
@@ -375,12 +388,21 @@ export class CrossfadePlayer extends EventTarget {
     // If byte ranges are known, require audio for the full overlap before attenuating the outgoing deck.
     const overlap = Math.max(0, Math.min(duration, remaining));
     const buffered = incoming.buffered;
-    const ready = buffered.length
-      ? buffered.start(0) <= 0.05 && buffered.end(0) + 0.02 >= overlap
-      : incoming.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA;
-    if (!outgoing.paused && overlap > 0 && !ready) return;
+    if (!outgoing.paused && overlap > 0) {
+      let ready = !buffered.length && incoming.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA;
+      for (let i = 0; i < buffered.length; i++) {
+        if (buffered.start(i) <= incoming.currentTime + 0.05 &&
+            buffered.end(i) + 0.02 >= incoming.currentTime + overlap) {
+          ready = true;
+          break;
+        }
+      }
+      if (!ready) return;
+    }
     next.starting = true;
-    incoming.play().then(() => {
+    const contextReady = this.resumeContext();
+    const playing = incoming.play();
+    const started = () => {
       if (this.prepared !== next) return;
       this.prepared = null;
       const span = outgoing.paused || outgoing.ended ? 0 : Math.min(duration, outgoing.duration - outgoing.currentTime);
@@ -392,16 +414,29 @@ export class CrossfadePlayer extends EventTarget {
       const fade: Fade = {
         next, outgoing: this.active, start: this.clock, duration: span,
         from: progressAt(outgoing), to: progressAt(incoming, span),
+        manualGain: !this.active.gain || !next.deck.gain,
       };
       this.fade = fade;
-      fade.outgoing.gain?.gain.setValueCurveAtTime(fadeOut, fade.start, span);
-      next.deck.gain?.gain.setValueCurveAtTime(fadeIn, fade.start, span);
+      if (!fade.manualGain) {
+        try {
+          fade.outgoing.gain!.gain.setValueCurveAtTime(fadeOut, fade.start, span);
+          next.deck.gain!.gain.setValueCurveAtTime(fadeIn, fade.start, span);
+        } catch {
+          // Both decks must still finish the handoff if Web Audio rejects
+          // a curve (for example, when a previous fade was just cancelled).
+          fade.manualGain = true;
+          this.setLevel(fade.outgoing, 1);
+          this.setLevel(next.deck, 0);
+        }
+      }
       this.timer = window.setInterval(() => this.tick(), 30);
       this.dispatchEvent(new Event('crossfadechange'));
-    }).catch((error: Error) => {
+    };
+    const failed = (error: Error) => {
       if (this.prepared !== next) return;
       this.cancelTransition();
       next.failed(error.message || '下一首音频无法播放');
-    });
+    };
+    (contextReady ? Promise.all([contextReady, playing]) : playing).then(started, failed);
   }
 }

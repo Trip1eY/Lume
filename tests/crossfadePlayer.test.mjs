@@ -57,6 +57,22 @@ test('paused quality change switches decks without calling play', t => {
   assert.deepEqual(events, ['promoted']);
 });
 
+test('metadata-only preview and quality replacement cannot unpause the player', async t => {
+  for (const resume of ['position', 'start']) {
+    const { player, incoming, outgoing, events } = fixture(t, true, resume);
+    incoming.readyState = Media.HAVE_METADATA;
+    incoming.dispatchEvent(new Event('loadedmetadata'));
+    incoming.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+    assert.equal(player.element, outgoing);
+    assert.equal(incoming.playCount, 0);
+    incoming.ready();
+    assert.equal(player.element, incoming);
+    assert.equal(incoming.playCount, 0);
+    assert.deepEqual(events, ['promoted']);
+  }
+});
+
 test('quality change compensates for seek latency without mixing the same track', async t => {
   const { player, outgoing, incoming, events } = fixture(t, false);
   incoming.ready();
@@ -192,4 +208,72 @@ test('a never-ready stream times out without replacing the current song', t => {
   assert.equal(incoming.src, '');
   incoming.ready();
   assert.deepEqual(events, ['failed']);
+});
+
+test('metadata alone can start a paused player, but never fades a running song', async t => {
+  for (const paused of [true, false]) {
+    const { player, incoming, outgoing, events } = fixture(t, paused, null);
+    player.prepare('new', true, () => events.push('promoted'), assert.fail);
+    incoming.readyState = Media.HAVE_METADATA;
+    incoming.dispatchEvent(new Event('loadedmetadata'));
+    await Promise.resolve();
+    assert.equal(incoming.playCount, paused ? 1 : 0);
+    assert.equal(player.element, paused ? incoming : outgoing);
+    assert.equal(player.mixing, false);
+    assert.equal(outgoing.volume, paused ? 0 : 1);
+  }
+});
+
+test('overlap must fit in a single buffered range at the actual initial media time', async t => {
+  const { player, incoming, outgoing } = fixture(t, false, null);
+  player.prepare('new', true, () => {}, assert.fail);
+  incoming.currentTime = 0.4;
+  incoming.buffered = { length: 2, start: i => [0, 0.4][i], end: i => [0.1, 4][i] };
+  incoming.ready();
+  assert.equal(incoming.playCount, 0);
+  assert.equal(outgoing.volume, 1);
+  incoming.buffered.end = i => [0.1, 4.4][i];
+  incoming.dispatchEvent(new Event('progress'));
+  await Promise.resolve();
+  assert.equal(incoming.playCount, 1);
+  assert.equal(player.mixing, true);
+});
+
+test('WebKit interruptions resume both decks and a rejected gain curve still completes', async t => {
+  const { player, incoming, outgoing, events } = fixture(t, false, null);
+  const gains = [];
+  const context = {
+    state: 'interrupted', currentTime: 1, resumes: 0,
+    async resume() { this.resumes++; this.state = 'running'; },
+    createAnalyser() { return { connect() {} }; },
+    createMediaElementSource() { return { connect() {} }; },
+    createGain() {
+      const gain = {
+        value: 0, cancelScheduledValues() {},
+        setValueCurveAtTime() { if (gain === gains[1]) throw new Error('curve unavailable'); },
+      };
+      gains.push(gain);
+      return { connect() {}, gain };
+    },
+  };
+  t.after(() => { delete window.AudioContext; });
+  window.AudioContext = class { constructor() { return context; } };
+  await player.unlock();
+  assert.equal(context.resumes, 1);
+  player.prepare('next', true, () => events.push('promoted'), assert.fail);
+  context.state = 'interrupted';
+  incoming.ready();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.resumes, 2);
+  assert.equal(player.mixing, true);
+  context.currentTime = 3;
+  incoming.dispatchEvent(new Event('timeupdate'));
+  assert.equal(player.element, incoming);
+  assert.ok(gains.every(gain => Math.abs(gain.value - Math.SQRT1_2) < 0.001));
+  context.currentTime = 5;
+  incoming.dispatchEvent(new Event('timeupdate'));
+  assert.equal(player.mixing, false);
+  assert.equal(outgoing.src, '');
+  assert.equal(gains[1].value, 1);
+  assert.deepEqual(events, ['promoted']);
 });

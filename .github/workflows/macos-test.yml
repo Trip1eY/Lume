@@ -1,0 +1,67 @@
+name: macOS compatibility
+
+on:
+  push:
+    branches: [codex/macos-compat]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS (${{ matrix.arch }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check native toolchain
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          sw_vers
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -Vv
+          npm ci
+      - name: Frontend tests
+        run: npm test
+      - name: Native tests including audio decode and streaming
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+      - name: Test optional local lyric engine
+        if: matrix.arch == 'arm64'
+        run: bash scripts/test-macos-lyric.sh
+      - name: Build ad-hoc signed app and disk image
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npm run tauri -- build --ci --bundles app,dmg -- --locked
+      - name: Verify, mount and launch packaged Lume
+        run: bash scripts/check-macos-dmg.sh "${{ matrix.arch }}"
+      - name: Store test image for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Lume-macOS-${{ matrix.arch }}
+          path: release/macos/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

@@ -1,4 +1,5 @@
 //! Explicit installs only. Archive paths and the network cannot select a destination or a digest.
+use super::{APPLE_SILICON, ENGINE};
 use flate2::read::GzDecoder;
 use reqwest::{header, Client, StatusCode};
 use serde::Deserialize;
@@ -51,7 +52,12 @@ impl Manifest {
 
 // Embedded at build time. Never trust a manifest from a downloaded or user-supplied ZIP.
 static PACK: LazyLock<Manifest> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("manifest.json")).expect("invalid lyric model manifest")
+    let source = if APPLE_SILICON {
+        include_str!("manifest-macos-arm64.json")
+    } else {
+        include_str!("manifest.json")
+    };
+    serde_json::from_str(source).expect("invalid lyric model manifest")
 });
 
 pub(super) fn version() -> &'static str {
@@ -128,10 +134,15 @@ fn check_layout(root: &Path) -> Result<(), String> {
             .to_string_lossy()
             .trim_end_matches([' ', '.'])
             .to_ascii_lowercase();
+        let loadable = lower.ends_with(".exe")
+            || lower.ends_with(".dll")
+            || (APPLE_SILICON
+                && [".dylib", ".so", ".framework", ".metallib", ".metal"]
+                    .iter()
+                    .any(|suffix| lower.ends_with(*suffix)));
         if lower == "tifa.exe.local"
             || lower == "tifa.exe.manifest"
-            || ((lower.ends_with(".dll") || lower.ends_with(".exe"))
-                && !PACK.members.iter().any(|f| name == f.name.as_str()))
+            || (loadable && !PACK.members.iter().any(|f| name == f.name.as_str()))
         {
             return Err("歌词模型目录包含未知程序或运行库，请检查目录后重试".into());
         }
@@ -165,7 +176,8 @@ pub(super) fn status(root: &Path) -> Value {
     };
     json!({
         "state": state, "path": root, "received": received, "total": total,
-        "error": error, "version": version()
+        "error": error, "version": version(), "archive": PACK.archive.name,
+        "canUninstall": state == "error" && installed(root)
     })
 }
 
@@ -239,6 +251,26 @@ pub(super) fn verify_installed(root: &Path) -> Result<(), String> {
     check_layout(root)?;
     for file in PACK.installed_files() {
         check_path(&root.join(&file.name), file)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::metadata(root.join(ENGINE)).map_err(|_| "无法读取模型权限")?;
+        if meta.permissions().mode() & 0o100 == 0 {
+            return Err("模型引擎无执行权限，请重新安装".into());
+        }
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .args(
+                PACK.members
+                    .iter()
+                    .filter(|f| f.name == ENGINE || f.name.ends_with(".dylib"))
+                    .map(|f| root.join(&f.name)),
+            )
+            .output();
+        if !status.is_ok_and(|s| s.status.success()) {
+            return Err("macOS 未能验证歌词引擎签名，已保留原歌词".into());
+        }
     }
     Ok(())
 }
@@ -499,8 +531,15 @@ fn fetch(root: &Path) -> Result<Staged, String> {
 fn install(root: &Path, mut staged: Staged) -> Result<(), String> {
     check_layout(root)?;
     // All outputs are pinned and already checked. Publish the executable last.
-    staged.sort_by_key(|(name, _)| name == "tifa.exe");
+    staged.sort_by_key(|(name, _)| name == ENGINE);
     for (name, file) in staged {
+        #[cfg(target_os = "macos")]
+        if name == ENGINE {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o700))
+                .map_err(write_error)?;
+        }
         file.persist(root.join(name))
             .map_err(|_| "模型文件被占用或无法写入，请稍后重试")?;
     }
@@ -757,8 +796,63 @@ mod tests {
             remove(&path.join(name)).unwrap();
         }
         assert_eq!(PACK.downloads().count(), 3);
-        assert_eq!(PACK.installed_files().count(), 16);
-        assert_eq!(PACK.downloads().map(|f| f.bytes).sum::<u64>(), 47_929_400);
+        if APPLE_SILICON {
+            fs::write(path.join("extra.dylib"), b"bad").unwrap();
+            assert!(check_layout(path).is_err());
+            assert_eq!(PACK.installed_files().count(), 9);
+            assert_eq!(PACK.downloads().map(|f| f.bytes).sum::<u64>(), 32_825_296);
+        } else {
+            assert_eq!(PACK.installed_files().count(), 16);
+            assert_eq!(PACK.downloads().map(|f| f.bytes).sum::<u64>(), 47_929_400);
+        }
+    }
+
+    #[test]
+    fn macos_manifest_pins_only_required_files_and_shares_the_q4_weights() {
+        let mac: Manifest =
+            serde_json::from_str(include_str!("manifest-macos-arm64.json")).unwrap();
+        let win: Manifest = serde_json::from_str(include_str!("manifest.json")).unwrap();
+        assert_ne!(mac.version, win.version);
+        assert_eq!(mac.members.len(), 7);
+        assert_eq!(mac.downloads().map(|f| f.bytes).sum::<u64>(), 32_825_296);
+        for item in &mac.members {
+            assert!(
+                matches!(item.name.as_str(), "tifa" | "tifa.gguf")
+                    || item.name.ends_with(".0.dylib")
+            );
+            assert!(!item.name.contains('/'));
+            assert_eq!(item.sha256.len(), 64);
+        }
+        for item in mac
+            .installed_files()
+            .filter(|f| f.name.ends_with(".txt") || f.name.ends_with(".gguf"))
+        {
+            assert!(win.installed_files().any(|f| {
+                f.name == item.name && f.sha256 == item.sha256 && f.bytes == item.bytes
+            }));
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "Requires the pinned offline ZIP supplied by macOS CI"]
+    fn macos_archive_smoke() {
+        use super::super::runtime;
+        assert!(runtime::loader_present());
+        let path = std::env::var_os("LUME_TEST_TIFA_ZIP").expect("missing LUME_TEST_TIFA_ZIP");
+        let zip = File::open(path).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let staged = unpack(&root, zip).unwrap();
+        install(&root, staged).unwrap();
+        verify_installed(&root).unwrap();
+        let status = runtime::engine(&root)
+            .unwrap()
+            .current_dir(&root)
+            .args(["inspect", "tifa.gguf"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "tifa inspect failed: {status}");
     }
 
     #[test]

@@ -1,8 +1,11 @@
 import { Track } from '../types';
+import { APP_VERSION } from './changelog';
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
+
+export const isMacDesktop = isTauriEnv() && import.meta.env.LUME_MACOS === true;
 
 interface RustTrackMetadata {
   id: string;
@@ -186,7 +189,7 @@ export async function checkGithubUpdateNative(): Promise<RemoteUpdateInfo> {
     .map((l) => l.slice(2).replace(/\*\*/g, '').trim())
     .filter(Boolean);
   return {
-    currentVersion: '0.4.0',
+    currentVersion: APP_VERSION,
     latestVersion: latest,
     hasUpdate: false,
     releaseDate: String(data?.published_at || '').slice(0, 10),

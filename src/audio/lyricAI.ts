@@ -13,6 +13,7 @@ type ModelStatus = {
   received: number;
   total: number;
   error: string;
+  archive?: string;
   canUninstall?: boolean;
 };
 type Action = 'download' | 'pause' | 'resume' | 'cancel' | 'uninstall' | 'retry';

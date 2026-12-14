@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Plugin } from 'vite';
-import manifest from './src-tauri/src/lyric_ai/manifest.json';
+import windowsPack from './src-tauri/src/lyric_ai/manifest.json';
+import macPack from './src-tauri/src/lyric_ai/manifest-macos-arm64.json';
 
 const operations = new Set(['status', 'model', 'start', 'append', 'finish', 'cancel', 'importZip']);
 const maxBytes = 2 * 1024 * 1024;
@@ -104,7 +105,10 @@ export function lyricAiDevPlugin(): Plugin {
     apply: 'serve',
     configureServer(server) {
       const root = server.config.root;
-      const exe = join(root, 'src-tauri', 'target', 'debug', 'examples', 'lyric_ai_dev.exe');
+      const isMac = process.platform === 'darwin';
+      const supported = isMac ? process.arch === 'arm64' : process.platform === 'win32' && process.arch === 'x64';
+      const manifest = isMac ? macPack : windowsPack;
+      const exe = join(root, 'src-tauri', 'target', 'debug', 'examples', isMac ? 'lyric_ai_dev' : 'lyric_ai_dev.exe');
       let helper: ReturnType<typeof launch> | undefined;
       server.httpServer?.once('close', () => helper?.close());
       server.middlewares.use(async (req, res, next) => {
@@ -116,13 +120,14 @@ export function lyricAiDevPlugin(): Plugin {
           const request = await readRequest(req);
           if (res.destroyed) return;
           if (!helper || helper.closed) {
-            if (process.platform !== 'win32' || !existsSync(exe)) {
-              const error = process.platform !== 'win32' ? '本地歌词模型开发预览需要 Windows'
+            if (!supported || !existsSync(exe)) {
+              const error = !supported ? '本地歌词补全需要 Windows x64 或搭载 Apple 芯片的 Mac（macOS 14 及以上）'
                 : '请在 src-tauri 目录运行 cargo build --example lyric_ai_dev --offline 后重试';
               if (request.op !== 'status') return fail(res, error);
               res.end(JSON.stringify({
                 state: 'unsupported', error, path: '', received: 0,
-                total: manifest.archive.bytes + manifest.dictionaries.reduce((sum, file) => sum + file.bytes, 0),
+                archive: supported ? manifest.archive.name : undefined,
+                total: supported ? manifest.archive.bytes + manifest.dictionaries.reduce((sum, file) => sum + file.bytes, 0) : 0,
               }));
               return;
             }

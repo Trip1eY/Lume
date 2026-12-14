@@ -160,6 +160,10 @@ body,
   transition: opacity 420ms ease;
 }
 
+.window-chrome.is-mac {
+  padding-left: 88px;
+}
+
 .lume-app[data-welcome='showing'] > .window-chrome,
 .lume-app[data-controls-visible] > .window-chrome,
 .window-chrome:hover {
@@ -772,6 +776,16 @@ body,
 
 .dock-climax-marker:is([data-active], [data-hovered]) {
   background-color: color-mix(in srgb, var(--marker-ink) 58%, transparent);
+}
+
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .dock-scrubber, .control-dock-wrap.is-dark .dock-scrubber {
+    --marker-ink: currentColor;
+  }
+  .dock-climax-marker { background: rgba(50, 96, 106, 0.38); }
+  .dock-climax-marker:is([data-active], [data-hovered]) { background: rgba(50, 96, 106, 0.58); }
+  .control-dock-wrap.is-dark .dock-climax-marker { background: rgba(194, 226, 234, 0.38); }
+  .control-dock-wrap.is-dark .dock-climax-marker:is([data-active], [data-hovered]) { background: rgba(194, 226, 234, 0.58); }
 }
 
 :is(.dock-scrubber, .study-progress) .dock-climax-marker .dock-scrubber-fill {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { isMacDesktop } from '../utils/tauriBridge';
 import {
   X,
   RotateCcw,
@@ -801,7 +802,7 @@ export const TweakDrawer = React.memo(function TweakDrawer({
 
             <button className="action-btn-ghost full-width-btn" onClick={onOpenUpdate}>
               <Sparkles size={12.5} />
-              <span>离线更新包与更新日志</span>
+              <span>{isMacDesktop ? '版本与更新日志' : '离线更新包与更新日志'}</span>
             </button>
           </div>
         )}

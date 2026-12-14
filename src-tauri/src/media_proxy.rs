@@ -1,4 +1,4 @@
-use reqwest::header::{HeaderMap, HeaderValue, RANGE, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_ENCODING, RANGE, REFERER, USER_AGENT};
 use std::sync::OnceLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -13,13 +13,10 @@ pub fn proxy_base_url() -> Option<String> {
 }
 
 pub fn wrap_media_url(raw_url: &str) -> String {
-    let https_url = raw_url.replace("http://", "https://");
-    if let Some(base) = proxy_base_url() {
-        let mut u = Url::parse(&format!("{base}/media")).unwrap();
-        u.query_pairs_mut().append_pair("url", &https_url);
-        u.to_string()
-    } else {
-        https_url
+    // Only upgrade the transport scheme. A signed query can itself contain a URL.
+    match raw_url.strip_prefix("http://") {
+        Some(rest) => wrap_media_url_preserve_scheme(&format!("https://{rest}")),
+        None => wrap_media_url_preserve_scheme(raw_url),
     }
 }
 
@@ -68,23 +65,63 @@ pub(crate) fn is_allowed_host(url_str: &str) -> bool {
         || is_qq_host(&low)
 }
 
-async fn write_error(stream: &mut TcpStream, status: &str, msg: &str) {
+async fn write_error(stream: &mut TcpStream, status: &str, msg: &str, head_only: bool) {
     let body = msg.as_bytes();
     let resp = format!(
         "HTTP/1.1 {status}\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;
-    let _ = stream.write_all(body).await;
+    if !head_only {
+        let _ = stream.write_all(body).await;
+    }
+}
+
+// A single TCP read may contain just the request line, not the Range header.
+async fn read_request(stream: &mut TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0; 2048];
+    while buf.len() < 32 * 1024 {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 { break; }
+        let from = buf.len().saturating_sub(3);
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = buf[from..].windows(4).position(|part| part == b"\r\n\r\n") {
+            buf.truncate(from + end);
+            return String::from_utf8(buf).ok();
+        }
+    }
+    None
+}
+
+// Return an inclusive range for a single media request when an upstream CDN
+// ignores Range. Invalid and multipart requests keep the original response.
+fn single_range(value: &str, total: u64) -> Option<(u64, u64)> {
+    let (unit, range) = value.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") { return None; }
+    let (start, end) = range.split_once('-')?;
+    let last = total.checked_sub(1)?;
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().ok()?;
+        return (suffix > 0).then_some((total.saturating_sub(suffix), last));
+    }
+    let start = start.parse::<u64>().ok()?;
+    let end = if end.is_empty() { last } else { end.parse::<u64>().ok()?.min(last) };
+    (start <= end).then_some((start, end))
+}
+
+fn partial_length(value: &str) -> Option<u64> {
+    let (interval, _) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = interval.split_once('-')?;
+    end.parse::<u64>().ok()?.checked_sub(start.parse().ok()?)?.checked_add(1)
 }
 
 async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
-    let mut buf = vec![0u8; 8192];
-    let n = match stream.read(&mut buf).await {
-        Ok(0) | Err(_) => return,
-        Ok(n) => n,
+    let Ok(Some(req_str)) = tokio::time::timeout(
+        std::time::Duration::from_secs(5), read_request(&mut stream),
+    ).await else {
+        return;
     };
-    let req_str = String::from_utf8_lossy(&buf[..n]);
     let mut lines = req_str.lines();
     let Some(first_line) = lines.next() else {
         return;
@@ -102,13 +139,14 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         return;
     }
 
-    if method != "GET" && method != "HEAD" {
-        write_error(&mut stream, "405 Method Not Allowed", "Only GET/HEAD supported").await;
+    let head_only = method == "HEAD";
+    if method != "GET" && !head_only {
+        write_error(&mut stream, "405 Method Not Allowed", "Only GET/HEAD supported", false).await;
         return;
     }
 
     let Ok(parsed) = Url::parse(&format!("http://127.0.0.1{path_and_query}")) else {
-        write_error(&mut stream, "400 Bad Request", "Invalid URL").await;
+        write_error(&mut stream, "400 Bad Request", "Invalid URL", head_only).await;
         return;
     };
 
@@ -118,26 +156,23 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         .map(|(_, v)| v.into_owned());
 
     let Some(target) = target_url else {
-        write_error(&mut stream, "400 Bad Request", "Missing url param").await;
+        write_error(&mut stream, "400 Bad Request", "Missing url param", head_only).await;
         return;
     };
 
     if !is_allowed_host(&target) {
-        write_error(&mut stream, "403 Forbidden", "Host not allowed").await;
+        write_error(&mut stream, "403 Forbidden", "Host not allowed", head_only).await;
         return;
     }
 
-    let mut range_hdr: Option<String> = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("range") {
-                range_hdr = Some(v.trim().to_string());
-            }
-        }
-    }
+    let range_hdr = lines.find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (!head_only && name.trim().eq_ignore_ascii_case("range")).then(|| value.trim())
+    });
 
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static(PROXY_UA));
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     let referer = Url::parse(&target)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
@@ -153,12 +188,12 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         .unwrap_or("https://music.163.com/");
     headers.insert(REFERER, HeaderValue::from_static(referer));
     if let Some(r) = range_hdr {
-        if let Ok(v) = HeaderValue::from_str(&r) {
+        if let Ok(v) = HeaderValue::from_str(r) {
             headers.insert(RANGE, v);
         }
     }
 
-    let req_builder = if method == "HEAD" {
+    let req_builder = if head_only {
         client.head(&target)
     } else {
         client.get(&target)
@@ -166,46 +201,66 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
 
     let upstream = match req_builder.headers(headers).send().await {
         Ok(r) => r,
-        Err(e) => {
-            write_error(&mut stream, "502 Bad Gateway", &format!("Upstream error: {e}")).await;
+        Err(_) => {
+            // reqwest errors can include the provider's signed URL.
+            write_error(&mut stream, "502 Bad Gateway", "Media unavailable", head_only).await;
             return;
         }
     };
 
-    let status_code = upstream.status().as_u16();
-    let reason = upstream.status().canonical_reason().unwrap_or("OK");
+    let mut status = upstream.status();
     let raw_ct = upstream
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream");
-    let content_type = if raw_ct == "application/octet-stream" {
-        let low_target = target.to_ascii_lowercase();
-        if low_target.contains(".mp3") {
-            "audio/mpeg"
-        } else if low_target.contains(".flac") {
-            "audio/flac"
-        } else if low_target.contains(".m4a") {
-            "audio/mp4"
-        } else if low_target.contains(".ogg") {
-            "audio/ogg"
-        } else {
-            raw_ct
+    let mime = raw_ct.split(';').next().unwrap_or_default().trim();
+    let content_type = if mime.eq_ignore_ascii_case("application/octet-stream")
+        || mime.eq_ignore_ascii_case("binary/octet-stream") {
+        let path = upstream.url().path();
+        match path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+            "mp3" => "audio/mpeg",
+            "flac" => "audio/flac",
+            "m4a" => "audio/mp4",
+            "aac" => "audio/aac",
+            "wav" => "audio/wav",
+            "ogg" | "opus" => "audio/ogg",
+            _ => raw_ct,
         }
     } else {
         raw_ct
     };
-    let content_length = upstream
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok());
-    let content_range = upstream
+    let mut content_range = upstream
         .headers()
         .get("content-range")
-        .and_then(|v| v.to_str().ok());
+        .and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let mut length = upstream.headers().get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let mut slice = None;
+    if status == reqwest::StatusCode::PARTIAL_CONTENT && length.is_none() {
+        length = content_range.as_deref().and_then(partial_length);
+    } else if status == reqwest::StatusCode::OK && content_range.is_none() {
+        // WKWebView probes the first bytes before requesting the actual track.
+        // If the CDN answers 200, send only the requested bytes, without loading
+        // the song into RAM or making an additional request.
+        if let (Some(range), Some(total)) = (range_hdr, length) {
+            if let Some((start, end)) = single_range(range, total) {
+                status = reqwest::StatusCode::PARTIAL_CONTENT;
+                content_range = Some(format!("bytes {start}-{end}/{total}"));
+                let count = end - start + 1;
+                length = Some(count);
+                if count != total { slice = Some((start, count)); }
+            }
+        }
+    }
+    let content_length = length.map(|n| n.to_string());
+    let content_length = content_length.as_deref();
+    let content_range = content_range.as_deref();
+    let status_code = status.as_u16();
+    let reason = status.canonical_reason().unwrap_or("OK");
 
     let mut head = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\nAccept-Ranges: bytes\r\nContent-Type: {content_type}\r\nCache-Control: public, max-age=3600\r\n"
+        "HTTP/1.1 {status_code} {reason}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\nAccept-Ranges: bytes\r\nContent-Type: {content_type}\r\nCache-Control: private, max-age=3600\r\n"
     );
     if let Some(cl) = content_length {
         head.push_str(&format!("Content-Length: {cl}\r\n"));
@@ -219,7 +274,7 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         return;
     }
 
-    if method == "HEAD" {
+    if head_only {
         return;
     }
 
@@ -231,7 +286,29 @@ async fn handle_conn(mut stream: TcpStream, client: reqwest::Client) {
         content_type,
         upstream.headers().get("etag").and_then(|value| value.to_str().ok()),
     );
-    forward_body(stream, upstream, tap).await;
+    if let Some((skip, count)) = slice {
+        forward_slice(stream, upstream, tap, skip, count).await;
+    } else {
+        forward_body(stream, upstream, tap).await;
+    }
+}
+
+async fn forward_slice(
+    mut stream: TcpStream, mut upstream: reqwest::Response, mut tap: Option<crate::track_analysis::Tap>,
+    mut skip: u64, mut remaining: u64,
+) {
+    while let Ok(Some(chunk)) = upstream.chunk().await {
+        let begin = skip.min(chunk.len() as u64) as usize;
+        skip -= begin as u64;
+        if begin == chunk.len() { continue; }
+        let len = remaining.min((chunk.len() - begin) as u64) as usize;
+        let bytes = chunk.slice(begin..begin + len);
+        if let Some(capture) = tap.as_mut() { capture.push(&bytes); }
+        if stream.write_all(&bytes).await.is_err() { break; }
+        remaining -= len as u64;
+        if remaining == 0 { break; }
+    }
+    let _ = stream.shutdown().await;
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -328,7 +405,7 @@ async fn forward_complete(
 }
 
 /// Starts a lightweight localhost HTTP streaming proxy on an ephemeral port so
-/// WebView2 `<audio crossOrigin="anonymous">` and `<img crossOrigin="anonymous">`
+/// WebView2 and WKWebView media and image elements with anonymous CORS
 /// can decode NetEase lossless/MP3 audio with full Web Audio FFT & Canvas cover glow!
 pub fn start_media_proxy() {
     if PROXY_PORT.get().is_some() {
@@ -369,6 +446,78 @@ fn media_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .read_timeout(std::time::Duration::from_secs(30))
+}
+
+#[cfg(test)]
+#[test]
+fn media_range_limits() {
+    assert_eq!(single_range("bytes=0-1", 12), Some((0, 1)));
+    assert_eq!(single_range("bytes=9-", 12), Some((9, 11)));
+    assert_eq!(single_range("bytes=-3", 12), Some((9, 11)));
+    assert_eq!(single_range("bytes=9-99", 12), Some((9, 11)));
+    assert_eq!(single_range("bytes=0-1,9-10", 12), None);
+    assert_eq!(single_range("bytes=0-1", 0), None);
+    assert_eq!(partial_length("bytes 1-2/12"), Some(2));
+    assert_eq!(partial_length("bytes 7-2/12"), None);
+    assert_eq!(partial_length("bytes */12"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn loopback_media_probes_and_seeks() {
+    async fn request(method: &str, range: &str, response: &'static str) -> String {
+        // The allowed provider hostname resolves only to this test's loopback listener.
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        let client = media_client().no_proxy().resolve("probe.126.net", addr).build().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut conn, _) = origin.accept().await.unwrap();
+            let headers = read_request(&mut conn).await.unwrap().to_ascii_lowercase();
+            conn.write_all(response.as_bytes()).await.unwrap();
+            headers
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut browser = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (conn, _) = listener.accept().await.unwrap();
+        let relay = tokio::spawn(handle_conn(conn, client));
+        let path = format!("/media?url=http://probe.126.net:{}/test.m4a", addr.port());
+        let request = format!("{method} {path} HTTP/1.1\r\nX-Pad: {}\r\n", "x".repeat(8500));
+        browser.write_all(request.as_bytes()).await.unwrap();
+        browser.write_all(format!("rAnGe: {range}\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        browser.read_to_string(&mut out).await.unwrap();
+        relay.await.unwrap();
+        let headers = server.await.unwrap();
+        if method == "HEAD" {
+            assert!(headers.starts_with("head "));
+            assert!(!headers.contains("range:"));
+        } else {
+            assert!(headers.contains(&format!("range: {range}")));
+        }
+        assert!(out.contains("Access-Control-Allow-Origin: *"));
+        assert!(out.contains("Accept-Ranges: bytes"));
+        assert!(out.contains("Content-Type: audio/mp4"));
+        out
+    }
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let full = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabcdefgh";
+            let probe = request("GET", "bytes=0-1", full).await;
+            assert!(probe.starts_with("HTTP/1.1 206 "));
+            assert!(probe.contains("Content-Range: bytes 0-1/8\r\n"));
+            assert!(probe.contains("Content-Length: 2\r\n"));
+            assert!(probe.ends_with("\r\n\r\nab"));
+            let seek = request("GET", "bytes=3-5", full).await;
+            assert!(seek.ends_with("\r\n\r\ndef"));
+            let partial = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-7/8\r\n\r\ngh";
+            let tail = request("GET", "bytes=6-", partial).await;
+            assert!(tail.contains("Content-Length: 2\r\n"));
+            assert!(tail.ends_with("\r\n\r\ngh"));
+            let head = request("HEAD", "bytes=0-1", "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n").await;
+            assert!(head.contains("Content-Length: 8\r\n"));
+            assert!(head.ends_with("\r\n\r\n"));
+        }).await.unwrap();
+    });
 }
 
 #[cfg(test)]

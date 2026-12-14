@@ -104,12 +104,21 @@ function buildSoftCoverBuffer(img: HTMLImageElement, saturateBoost: number): HTM
   if (!g) return c;
 
   g.save();
-  try {
+  let source: CanvasImageSource = img;
+  if (typeof g.filter === 'string') {
     g.filter = `blur(20px) saturate(${saturateBoost.toFixed(2)})`;
-  } catch {
-    // Fallback
+  } else {
+    // Older WebKit accepts a filter property without applying the blur.
+    // Downsample once per cover, keeping details out of the lyric backdrop.
+    const small = document.createElement('canvas');
+    small.width = small.height = 8;
+    const sample = small.getContext('2d');
+    if (!sample) return c;
+    sample.imageSmoothingQuality = 'high';
+    sample.drawImage(img, 0, 0, 8, 8);
+    source = small;
   }
-  g.drawImage(img, -14, -14, size + 28, size + 28);
+  g.drawImage(source, -14, -14, size + 28, size + 28);
   g.restore();
 
   g.save();

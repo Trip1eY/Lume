@@ -1,0 +1,70 @@
+{
+  "version": "tifa-1.0-st-q4-tifacpp-0.2.0-g2p-1.0.0-macos-arm64",
+  "archive": {
+    "name": "tifa-cli-macos-arm64-q4.tar.gz",
+    "url": "https://github.com/KakaruHayate/tifa.cpp/releases/download/v0.2.0/tifa-cli-macos-arm64-q4.tar.gz",
+    "fallback": "https://api.github.com/repos/KakaruHayate/tifa.cpp/releases/assets/698220603",
+    "source": "KakaruHayate/tifa.cpp v0.2.0 + openvpi/TIFA 1.0 ST",
+    "license": "MPL-2.0 (engine), CC-BY-NC-SA-4.0 (weights)",
+    "bytes": 29582656,
+    "sha256": "59f5f9def0c50c7d99f33a1a58be5c782085a76333139f57f0c96e23df50f4cd"
+  },
+  "dictionaries": [
+    {
+      "name": "ds-zh-pinyin-lite.txt",
+      "url": "https://raw.githubusercontent.com/openvpi/TIFA/v1.0.0/dictionaries/ds-zh-pinyin-lite.txt",
+      "bytes": 5879,
+      "sha256": "41df515ebb995c120792f99412f85e6468e68bd9b95cb305821aeb15c3e8fef3"
+    },
+    {
+      "name": "ds_cmudict-07b.txt",
+      "url": "https://raw.githubusercontent.com/openvpi/TIFA/v1.0.0/dictionaries/ds_cmudict-07b.txt",
+      "bytes": 3236761,
+      "sha256": "4e57172c13302f9032fd0396a90d29f8f7ba8021c854a6d3d226a979daba8b3d"
+    }
+  ],
+  "members": [
+    {
+      "name": "libggml-base.0.dylib",
+      "member": "tifa-cli-macos-arm64-q4/libggml-base.0.dylib",
+      "bytes": 771064,
+      "sha256": "eca6b989fbd2620a5278d3af266e3e7a92ff7b549896df8c7a30e0f2a8cf2e9f"
+    },
+    {
+      "name": "libggml-blas.0.dylib",
+      "member": "tifa-cli-macos-arm64-q4/libggml-blas.0.dylib",
+      "bytes": 58536,
+      "sha256": "a728da36e5240674bd1653b43668533dcc825cbeeda1b23da62b337e9adb02c6"
+    },
+    {
+      "name": "libggml-cpu.0.dylib",
+      "member": "tifa-cli-macos-arm64-q4/libggml-cpu.0.dylib",
+      "bytes": 899608,
+      "sha256": "6a28bba55dfba78dd73e827023846b97494cc525c006675fbe6aacb64ba5d7dd"
+    },
+    {
+      "name": "libggml-metal.0.dylib",
+      "member": "tifa-cli-macos-arm64-q4/libggml-metal.0.dylib",
+      "bytes": 240936,
+      "sha256": "64ee0cce01f93b257a82bbcdf66200b605abf6c8b92ea127709efee6df583f40"
+    },
+    {
+      "name": "libggml.0.dylib",
+      "member": "tifa-cli-macos-arm64-q4/libggml.0.dylib",
+      "bytes": 59944,
+      "sha256": "aac25b47a48995006c80d8c54e0281188465dcb51d8a5b63abc3cf10460b99e2"
+    },
+    {
+      "name": "tifa",
+      "member": "tifa-cli-macos-arm64-q4/tifa",
+      "bytes": 780376,
+      "sha256": "f1f976be813fe2f513d723aa2c23fe0bc167a39a240ea4b8346806bad9a4fe55"
+    },
+    {
+      "name": "tifa.gguf",
+      "member": "tifa-cli-macos-arm64-q4/models/tifa.gguf",
+      "bytes": 28318560,
+      "sha256": "6734a989387287a060cc92e313bb590233dab8c6d9cd8af463ea6eda5225a2c3"
+    }
+  ]
+}

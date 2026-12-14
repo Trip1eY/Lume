@@ -21,7 +21,8 @@ function ModelInfo({ model }: { model: LyricAIControls }) {
   return (
     <dl className="lyric-model-info">
       <dt>模型来源</dt><dd>openvpi · TIFA 1.0 ST · Q4</dd>
-      <dt>推理引擎</dt><dd>tifa.cpp 0.2.0 · 优先显卡，可回退 CPU</dd>
+      <dt>推理引擎</dt><dd>tifa.cpp 0.2.0{model.archive?.includes('macos-arm64')
+        ? ' · Apple 芯片 · CPU' : model.archive ? ' · 优先显卡，可回退 CPU' : ''}</dd>
       <dt>模型许可</dt><dd>CC BY-NC-SA 4.0 · 仅限非商业用途</dd>
       {model.path && <><dt>本地路径</dt><dd>{model.path}</dd></>}
     </dl>
@@ -180,8 +181,8 @@ export function LyricModelPanel({ model, isDark }: { model: LyricAIControls; isD
         <summary>TIFA Q4 · 模型信息{state === 'ready' && total > 0 ? ` · 下载量 ${size(total)}` : ''}</summary>
         <ModelInfo model={model} />
         <p>支持 45 秒至 12 分钟的完整歌曲。在线歌曲首次分析会额外读取标准音质音频，仅在本机处理。</p>
-        {installable && (
-          <p>离线 ZIP 根目录需包含 tifa-cli-windows-x64-q4.tar.gz、ds-zh-pinyin-lite.txt 和 ds_cmudict-07b.txt 三个原始文件。</p>
+        {installable && model.archive && (
+          <p>离线 ZIP 根目录需包含 {model.archive}、ds-zh-pinyin-lite.txt 和 ds_cmudict-07b.txt 三个原始文件。</p>
         )}
       </details>
       {(state === 'ready' || model.canUninstall) && (

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Minus, Square, X, Pin } from 'lucide-react';
 import { APP_VERSION } from '../utils/changelog';
+import { isMacDesktop } from '../utils/tauriBridge';
 
 interface WindowChromeProps {
   isDark: boolean;
@@ -35,7 +36,7 @@ export const WindowChrome: React.FC<WindowChromeProps> = ({
 
   return (
     <header
-      className={`window-chrome ${isDark ? 'is-dark' : ''}`}
+      className={`window-chrome ${isDark ? 'is-dark' : ''} ${isMacDesktop ? 'is-mac' : ''}`}
       data-tauri-drag-region
     >
       <div className="chrome-brand" data-tauri-drag-region>
@@ -44,7 +45,7 @@ export const WindowChrome: React.FC<WindowChromeProps> = ({
         <button
           className="chrome-ver-pill"
           onClick={onOpenUpdate}
-          title="查看更新日志 / 拖入更新压缩包升级"
+          title={isMacDesktop ? '查看版本与更新日志' : '查看更新日志 / 拖入更新压缩包升级'}
         >
           v{APP_VERSION}
         </button>
@@ -61,6 +62,7 @@ export const WindowChrome: React.FC<WindowChromeProps> = ({
           >
             <Pin size={12} strokeWidth={1.7} />
           </button>
+          {!isMacDesktop && <>
           <button
             className="chrome-btn"
             onClick={() => runWindowAction('minimize')}
@@ -82,6 +84,7 @@ export const WindowChrome: React.FC<WindowChromeProps> = ({
           >
             <X size={13.5} strokeWidth={1.7} />
           </button>
+          </>}
         </div>
       )}
     </header>
