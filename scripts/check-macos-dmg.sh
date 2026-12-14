@@ -20,7 +20,9 @@ plutil -lint "$plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$version"
 test "$(/usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSExceptionDomains:127.0.0.1:NSExceptionAllowsInsecureHTTPLoads' "$plist")" = true
 binary="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
-lipo -verify_arch "$arch" "$binary"
+actual_arch=$(lipo -archs "$binary")
+echo "Expected $arch, found $actual_arch"
+test "$actual_arch" = "$arch"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 # Use the app copied from the read-only image, with an empty home on the CI runner.

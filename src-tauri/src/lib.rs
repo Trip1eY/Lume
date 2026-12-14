@@ -602,8 +602,7 @@ async fn download_github_update(
     updater::download_github_update(app, &download_url, &asset_name).await
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+pub fn player_builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|_app| {
@@ -670,6 +669,11 @@ pub fn run() {
             #[cfg(windows)]
             download_github_update
         ])
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    player_builder()
         .build(tauri::generate_context!())
         .expect("error while building Lume Player")
         .run(|_, event| {

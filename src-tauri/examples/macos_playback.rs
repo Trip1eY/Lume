@@ -1,0 +1,61 @@
+//! CI only. Run the actual player and built frontend in WKWebView, using a
+//! generated WAV in a throwaway home. No test hooks are shipped in Lume.app.
+use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
+use tauri::{Emitter, Manager};
+
+fn playback(app: &tauri::AppHandle, fixture: PathBuf) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("No player window")?;
+    let evaluate = |script: &str| -> Result<f64, String> {
+        let (send, receive) = mpsc::channel();
+        window.eval_with_callback(script.to_owned(), move |value| {
+            let _ = send.send(value);
+        }).map_err(|e| e.to_string())?;
+        let value = receive.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        value.trim_matches('"').parse().map_err(|_| "No numeric response from WebKit".into())
+    };
+    let tick = Duration::from_millis(250);
+    for _ in 0..60 {
+        thread::sleep(tick);
+        if evaluate("Number(!!document.querySelector('.window-chrome.is-mac'))") == Ok(1.0) {
+            println!("Lume mounted in WKWebView with native window controls");
+            window.eval("window.dispatchEvent(new KeyboardEvent('keydown',{code:'Enter',key:'Enter'}))")
+                .map_err(|e| e.to_string())?;
+            thread::sleep(Duration::from_secs(2));
+            app.emit("tauri://drag-drop", serde_json::json!({
+                "paths": [fixture], "position": { "x": 50, "y": 80 }
+            })).map_err(|e| e.to_string())?;
+            let mut progress = -1.0;
+            for _ in 0..60 {
+                thread::sleep(tick);
+                progress = evaluate("(() => {
+                    const rail = document.querySelector('.dock-scrubber-input');
+                    return rail && !rail.disabled && Number(rail.max) > 5 ? Number(rail.value) : -1;
+                })()")?;
+                if progress >= 1.5 {
+                    println!("Local WAV loaded and playback reached {progress:.2}s");
+                    return Ok(());
+                }
+            }
+            return Err(format!("Playback did not advance (last position {progress})"));
+        }
+    }
+    Err("Lume failed to mount in WKWebView".into())
+}
+
+fn main() {
+    assert!(cfg!(target_os = "macos") && cfg!(feature = "custom-protocol"));
+    let fixture = PathBuf::from(std::env::var_os("LUME_TEST_WAV").expect("missing test audio"));
+    assert!(fixture.is_file());
+    let app = lume_player_lib::player_builder()
+        .build(tauri::generate_context!())
+        .expect("building player");
+    let handle = app.handle().clone();
+    thread::spawn(move || match playback(&handle, fixture) {
+        Ok(()) => handle.exit(0),
+        Err(reason) => {
+            eprintln!("{reason}");
+            handle.exit(1);
+        }
+    });
+    app.run(|_, _| {});
+}
