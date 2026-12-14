@@ -16,7 +16,8 @@ fn playback(app: &tauri::AppHandle, fixture: PathBuf) -> Result<(), String> {
     let tick = Duration::from_millis(250);
     for _ in 0..60 {
         thread::sleep(tick);
-        if evaluate("Number(!!document.querySelector('.window-chrome.is-mac'))") == Ok(1.0) {
+        let ready = evaluate("Number(!!document.querySelector('.window-chrome.is-mac'))");
+        if ready == Ok(1.0) {
             println!("Lume mounted in WKWebView with native window controls");
             window.eval("window.dispatchEvent(new KeyboardEvent('keydown',{code:'Enter',key:'Enter'}))")
                 .map_err(|e| e.to_string())?;
@@ -25,12 +26,22 @@ fn playback(app: &tauri::AppHandle, fixture: PathBuf) -> Result<(), String> {
                 "paths": [fixture], "position": { "x": 50, "y": 80 }
             })).map_err(|e| e.to_string())?;
             let mut progress = -1.0;
-            for _ in 0..60 {
+            for attempt in 0..60 {
                 thread::sleep(tick);
                 progress = evaluate("(() => {
                     const rail = document.querySelector('.dock-scrubber-input');
-                    return rail && !rail.disabled && Number(rail.max) > 5 ? Number(rail.value) : -1;
+                    if (!rail) return -3;
+                    if (rail.disabled) return -2;
+                    return Number(rail.max) > 5 ? Number(rail.value) : -1;
                 })()")?;
+                if attempt == 4 || attempt == 12 {
+                    let status = evaluate("(() => {
+                        const toast = document.querySelector('.lume-toast')?.textContent || '';
+                        if (toast.includes('已加入')) return 1;
+                        return toast ? 2 : 0;
+                    })()")?;
+                    println!("Playback probe: position={progress}, notice={status} (1 imported, 2 other)");
+                }
                 if progress >= 1.5 {
                     println!("Local WAV loaded and playback reached {progress:.2}s");
                     return Ok(());
@@ -49,13 +60,18 @@ fn main() {
     let app = lume_player_lib::player_builder()
         .build(tauri::generate_context!())
         .expect("building player");
-    let handle = app.handle().clone();
-    thread::spawn(move || match playback(&handle, fixture) {
-        Ok(()) => handle.exit(0),
-        Err(reason) => {
-            eprintln!("{reason}");
-            handle.exit(1);
+    // Tauri creates configured windows during setup, after build() returns.
+    app.run(move |handle, event| {
+        if matches!(event, tauri::RunEvent::Ready) {
+            let handle = handle.clone();
+            let fixture = fixture.clone();
+            thread::spawn(move || match playback(&handle, fixture) {
+                Ok(()) => handle.exit(0),
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    handle.exit(1);
+                }
+            });
         }
     });
-    app.run(|_, _| {});
 }

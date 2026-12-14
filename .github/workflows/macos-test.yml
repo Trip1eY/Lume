@@ -51,6 +51,23 @@ jobs:
       - name: Test optional local lyric engine
         if: matrix.arch == 'arm64'
         run: bash scripts/test-macos-lyric.sh
+      - name: Import and play local audio in WKWebView
+        timeout-minutes: 6
+        run: |
+          npm run build
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --example macos_playback --features custom-protocol
+          export HOME="$(mktemp -d)"
+          export LUME_TEST_WAV="$HOME/音乐 100% #Lume.wav"
+          python3 - <<'PY'
+          import math, os, struct, wave
+          with wave.open(os.environ["LUME_TEST_WAV"], "wb") as audio:
+              audio.setparams((1, 2, 44100, 0, "NONE", ""))
+              tone = b"".join(struct.pack("<h", int(160 * math.sin(i * math.tau * 440 / 44100))) for i in range(44100))
+              audio.writeframes(tone * 12)
+          PY
+          set -o pipefail
+          src-tauri/target/debug/examples/macos_playback | tee "$HOME/playback.log"
+          grep -Fq 'Local WAV loaded and playback reached' "$HOME/playback.log"
       - name: Build ad-hoc signed app and disk image
         env:
           APPLE_SIGNING_IDENTITY: '-'
@@ -65,19 +82,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-      - name: Import and play local audio in WKWebView
-        timeout-minutes: 6
-        run: |
-          cargo build --locked --manifest-path src-tauri/Cargo.toml --example macos_playback --features custom-protocol
-          export HOME="$(mktemp -d)"
-          export LUME_TEST_WAV="$HOME/音乐 100% #Lume.wav"
-          python3 - <<'PY'
-          import math, os, struct, wave
-          with wave.open(os.environ["LUME_TEST_WAV"], "wb") as audio:
-              audio.setparams((1, 2, 44100, 0, "NONE", ""))
-              tone = b"".join(struct.pack("<h", int(160 * math.sin(i * math.tau * 440 / 44100))) for i in range(44100))
-              audio.writeframes(tone * 12)
-          PY
-          set -o pipefail
-          src-tauri/target/debug/examples/macos_playback | tee "$HOME/playback.log"
-          grep -Fq 'Local WAV loaded and playback reached' "$HOME/playback.log"
